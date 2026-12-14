@@ -3,6 +3,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { open, save } from "@tauri-apps/plugin-dialog";
+import { setStatus } from "./util";
 import type {
   DecodeOptions,
   DecodeResult,
@@ -21,12 +22,17 @@ export async function pickOpen(opts: {
   filters?: { name: string; extensions: string[] }[];
   multiple?: boolean;
 }): Promise<string | string[] | null> {
-  const r = await open({
-    title: opts.title,
-    filters: opts.filters,
-    multiple: opts.multiple ?? false,
-  });
-  return r as string | string[] | null;
+  try {
+    const r = await open({
+      title: opts.title,
+      filters: opts.filters,
+      multiple: opts.multiple ?? false,
+    });
+    return r as string | string[] | null;
+  } catch (e) {
+    setStatus(`File dialog gagal: ${errText(e)}`, "error");
+    return null;
+  }
 }
 
 export async function pickSave(opts: {
@@ -34,12 +40,17 @@ export async function pickSave(opts: {
   defaultPath?: string;
   filters?: { name: string; extensions: string[] }[];
 }): Promise<string | null> {
-  const r = await save({
-    title: opts.title,
-    defaultPath: opts.defaultPath,
-    filters: opts.filters,
-  });
-  return r as string | null;
+  try {
+    const r = await save({
+      title: opts.title,
+      defaultPath: opts.defaultPath,
+      filters: opts.filters,
+    });
+    return r as string | null;
+  } catch (e) {
+    setStatus(`File dialog gagal: ${errText(e)}`, "error");
+    return null;
+  }
 }
 
 export function encodeFile(

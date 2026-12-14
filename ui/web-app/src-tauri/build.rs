@@ -43,6 +43,10 @@ fn native_dir() -> PathBuf {
 }
 
 fn main() {
+    // Required: collects capabilities + plugin ACL permission files and
+    // embeds them via generate_context. Without this call every plugin
+    // command (e.g. plugin:dialog|open) is denied by the ACL at runtime.
+    tauri_build::build();
     // `mobile` cfg used by lib.rs' tauri mobile entry point attribute.
     println!("cargo::rustc-check-cfg=cfg(mobile)");
     let dir = native_dir();

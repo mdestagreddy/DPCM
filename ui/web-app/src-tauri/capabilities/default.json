@@ -5,7 +5,8 @@
   "windows": ["main"],
   "permissions": [
     "core:default",
-    "core:webview:allow-on-drag-drop-event",
-    "dialog:default"
+    "dialog:default",
+    "dialog:allow-open",
+    "dialog:allow-save"
   ]
 }
