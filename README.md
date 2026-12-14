@@ -1,5 +1,7 @@
 # DPCM — Codec FFmpeg dari `dpcm.js`
 
+**Bahasa Indonesia** | [English](README.en.md)
+
 Porting codec **Dynamic PCM (.dpcm)** dari implementasi JavaScript
 ([`javascript/dpcm.js`](javascript/dpcm.js)) ke **FFmpeg** sebagai codec dan
 format native (`libavcodec` + `libavformat`), dengan hasil yang
