@@ -1,0 +1,258 @@
+[
+  {
+    "name": "A_int16",
+    "sr": 48000,
+    "samples": 50400,
+    "bytes": 31862,
+    "valid": true,
+    "jsDecodedSamples": 50400
+  },
+  {
+    "name": "A_uint8",
+    "sr": 48000,
+    "samples": 50400,
+    "bytes": 16158,
+    "valid": true,
+    "jsDecodedSamples": 50400
+  },
+  {
+    "name": "A_int24",
+    "sr": 48000,
+    "samples": 50400,
+    "bytes": 47566,
+    "valid": true,
+    "jsDecodedSamples": 50400
+  },
+  {
+    "name": "A_int32",
+    "sr": 48000,
+    "samples": 50400,
+    "bytes": 63270,
+    "valid": true,
+    "jsDecodedSamples": 50400
+  },
+  {
+    "name": "A_float32",
+    "sr": 48000,
+    "samples": 50400,
+    "bytes": 63270,
+    "valid": true,
+    "jsDecodedSamples": 50400
+  },
+  {
+    "name": "A_adpcm4",
+    "sr": 48000,
+    "samples": 50400,
+    "bytes": 8503,
+    "valid": true,
+    "jsDecodedSamples": 50400
+  },
+  {
+    "name": "A_adpcm3",
+    "sr": 48000,
+    "samples": 50400,
+    "bytes": 6548,
+    "valid": true,
+    "jsDecodedSamples": 50400
+  },
+  {
+    "name": "A_adpcm_auto",
+    "sr": 48000,
+    "samples": 50400,
+    "bytes": 8281,
+    "valid": true,
+    "jsDecodedSamples": 50400
+  },
+  {
+    "name": "A_auto",
+    "sr": 48000,
+    "samples": 50400,
+    "bytes": 37902,
+    "valid": true,
+    "jsDecodedSamples": 50400
+  },
+  {
+    "name": "A_mdct_lossless",
+    "sr": 48000,
+    "samples": 50400,
+    "bytes": 15017,
+    "valid": true,
+    "jsDecodedSamples": 50400
+  },
+  {
+    "name": "A_mdct_128",
+    "sr": 48000,
+    "samples": 50400,
+    "bytes": 9949,
+    "valid": true,
+    "jsDecodedSamples": 50400
+  },
+  {
+    "name": "A_mdct_64",
+    "sr": 48000,
+    "samples": 50400,
+    "bytes": 7180,
+    "valid": true,
+    "jsDecodedSamples": 50400
+  },
+  {
+    "name": "A_mdct_32",
+    "sr": 48000,
+    "samples": 50400,
+    "bytes": 3831,
+    "valid": true,
+    "jsDecodedSamples": 50400
+  },
+  {
+    "name": "A_mdct_64_lr",
+    "sr": 48000,
+    "samples": 50400,
+    "bytes": 7254,
+    "valid": true,
+    "jsDecodedSamples": 50400
+  },
+  {
+    "name": "A_mdct_64_nopsy",
+    "sr": 48000,
+    "samples": 50400,
+    "bytes": 7739,
+    "valid": true,
+    "jsDecodedSamples": 50400
+  },
+  {
+    "name": "A_mdct_64_nointensity",
+    "sr": 48000,
+    "samples": 50400,
+    "bytes": 7239,
+    "valid": true,
+    "jsDecodedSamples": 50400
+  },
+  {
+    "name": "A_pcm_96k",
+    "sr": 48000,
+    "samples": 50400,
+    "bytes": 10504,
+    "valid": true,
+    "jsDecodedSamples": 50400
+  },
+  {
+    "name": "A_pcm_32k",
+    "sr": 48000,
+    "samples": 50400,
+    "bytes": 3920,
+    "valid": true,
+    "jsDecodedSamples": 50400
+  },
+  {
+    "name": "A_int16_fixed512",
+    "sr": 48000,
+    "samples": 50400,
+    "bytes": 55132,
+    "valid": true,
+    "jsDecodedSamples": 50400
+  },
+  {
+    "name": "A_int16_nocrc",
+    "sr": 48000,
+    "samples": 50400,
+    "bytes": 31862,
+    "valid": true,
+    "jsDecodedSamples": 50400
+  },
+  {
+    "name": "A_int16_meta",
+    "sr": 48000,
+    "samples": 50400,
+    "bytes": 32515,
+    "valid": true,
+    "jsDecodedSamples": 50400
+  },
+  {
+    "name": "A_mdct_96_meta",
+    "sr": 48000,
+    "samples": 50400,
+    "bytes": 9214,
+    "valid": true,
+    "jsDecodedSamples": 50400
+  },
+  {
+    "name": "B_int16",
+    "sr": 44100,
+    "samples": 16317,
+    "bytes": 67262,
+    "valid": true,
+    "jsDecodedSamples": 16317
+  },
+  {
+    "name": "B_auto",
+    "sr": 44100,
+    "samples": 16317,
+    "bytes": 33732,
+    "valid": true,
+    "jsDecodedSamples": 16317
+  },
+  {
+    "name": "B_mdct_64",
+    "sr": 44100,
+    "samples": 16317,
+    "bytes": 3206,
+    "valid": true,
+    "jsDecodedSamples": 16317
+  },
+  {
+    "name": "B_adpcm_auto",
+    "sr": 44100,
+    "samples": 16317,
+    "bytes": 17031,
+    "valid": true,
+    "jsDecodedSamples": 16317
+  },
+  {
+    "name": "C_mono_int16",
+    "sr": 22050,
+    "samples": 8820,
+    "bytes": 1854,
+    "valid": true,
+    "jsDecodedSamples": 8820
+  },
+  {
+    "name": "C_mono_mdct_48",
+    "sr": 22050,
+    "samples": 8820,
+    "bytes": 1659,
+    "valid": true,
+    "jsDecodedSamples": 8820
+  },
+  {
+    "name": "C_mono_adpcm4",
+    "sr": 22050,
+    "samples": 8820,
+    "bytes": 604,
+    "valid": true,
+    "jsDecodedSamples": 8820
+  },
+  {
+    "name": "D_hires_int16",
+    "sr": 96000,
+    "samples": 5760,
+    "bytes": 1876,
+    "valid": true,
+    "jsDecodedSamples": 5760
+  },
+  {
+    "name": "D_hires_mdct_128",
+    "sr": 96000,
+    "samples": 5760,
+    "bytes": 950,
+    "valid": true,
+    "jsDecodedSamples": 5760
+  },
+  {
+    "name": "D_hires_auto",
+    "sr": 96000,
+    "samples": 5760,
+    "bytes": 1008,
+    "valid": true,
+    "jsDecodedSamples": 5760
+  }
+]
