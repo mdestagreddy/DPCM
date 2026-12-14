@@ -1,0 +1,130 @@
+// Thin wrappers over Tauri commands / plugins.
+
+import { invoke } from "@tauri-apps/api/core";
+import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import { open, save } from "@tauri-apps/plugin-dialog";
+import type {
+  DecodeOptions,
+  DecodeResult,
+  EncodeOptions,
+  EncodeResult,
+  GetMetadataResult,
+  InspectorReport,
+  MetadataData,
+  PatchResult,
+  ProgressEvent,
+  WavInfo,
+} from "./types";
+
+export async function pickOpen(opts: {
+  title?: string;
+  filters?: { name: string; extensions: string[] }[];
+  multiple?: boolean;
+}): Promise<string | string[] | null> {
+  const r = await open({
+    title: opts.title,
+    filters: opts.filters,
+    multiple: opts.multiple ?? false,
+  });
+  return r as string | string[] | null;
+}
+
+export async function pickSave(opts: {
+  title?: string;
+  defaultPath?: string;
+  filters?: { name: string; extensions: string[] }[];
+}): Promise<string | null> {
+  const r = await save({
+    title: opts.title,
+    defaultPath: opts.defaultPath,
+    filters: opts.filters,
+  });
+  return r as string | null;
+}
+
+export function encodeFile(
+  jobId: string,
+  inputPath: string,
+  outputPath: string,
+  options: EncodeOptions,
+  metadata: MetadataData | null,
+): Promise<EncodeResult> {
+  return invoke("encode_file", {
+    jobId,
+    inputPath,
+    outputPath,
+    options,
+    metadata,
+  });
+}
+
+export function decodeFile(
+  jobId: string,
+  inputPath: string,
+  outputPath: string,
+  options: DecodeOptions,
+): Promise<DecodeResult> {
+  return invoke("decode_file", { jobId, inputPath, outputPath, options });
+}
+
+export function decodeForPlayer(
+  jobId: string,
+  inputPath: string,
+  suppressNoise: boolean,
+): Promise<DecodeResult> {
+  return invoke("decode_for_player", { jobId, inputPath, suppressNoise });
+}
+
+export function cancelJob(jobId: string): Promise<void> {
+  return invoke("cancel_job", { jobId });
+}
+
+export function inspectFile(path: string, deepScan: boolean): Promise<InspectorReport> {
+  return invoke("inspect_file", { path, deepScan });
+}
+
+export function getMetadata(path: string): Promise<GetMetadataResult> {
+  return invoke("get_metadata", { path });
+}
+
+export function patchMetadata(
+  path: string,
+  mode: "write" | "update" | "remove",
+  metadata: MetadataData | null,
+  enableCrc16?: boolean,
+): Promise<PatchResult> {
+  return invoke("patch_metadata", { path, mode, metadata, enableCrc16 });
+}
+
+export function probeWav(path: string): Promise<WavInfo> {
+  return invoke("probe_wav", { path });
+}
+
+export function readFileBase64(path: string): Promise<string> {
+  return invoke("read_file_base64", { path });
+}
+
+export function readTextFile(path: string): Promise<string> {
+  return invoke("read_text_file", { path });
+}
+
+export function writeTextFile(path: string, text: string): Promise<void> {
+  return invoke("write_text_file", { path, text });
+}
+
+export async function onProgress(cb: (ev: ProgressEvent) => void): Promise<UnlistenFn> {
+  return listen<ProgressEvent>("dpcm://progress", (e) => cb(e.payload));
+}
+
+export async function onFileDrop(cb: (paths: string[]) => void): Promise<UnlistenFn> {
+  const { getCurrentWebview } = await import("@tauri-apps/api/webview");
+  return getCurrentWebview().onDragDropEvent((e) => {
+    if (e.payload.type === "drop") cb(e.payload.paths);
+  });
+}
+
+export function errText(e: unknown): string {
+  if (typeof e === "string") return e;
+  if (e instanceof Error) return e.message;
+  return String(e);
+}

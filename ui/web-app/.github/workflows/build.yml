@@ -1,0 +1,76 @@
+# Build installers for DPCM Studio on all desktop platforms:
+#   Windows  -> .msi + *-setup.exe (NSIS)
+#   Linux    -> .deb + .AppImage
+#   macOS    -> .dmg
+#
+# This workflow lives in ui/web-app/.github — Tauri builds the project in
+# the repository root of the checkout. If ui/web-app is built as part of
+# the DPCM monorepo, copy this file to <repo-root>/.github/workflows/ and
+# set `projectPath: ui/web-app` in the tauri-action inputs below.
+name: build installers
+
+on:
+  push:
+    branches: [main, master]
+    paths:
+      - "ui/web-app/**"
+      - ".github/workflows/build.yml"
+  workflow_dispatch:
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            bundles: "msi,nsis"
+            artifact: "*-setup.exe,*.msi"
+          - os: ubuntu-22.04
+            bundles: "deb,appimage"
+            artifact: "*.deb,*.AppImage"
+          - os: macos-latest
+            bundles: "dmg"
+            artifact: "*.dmg"
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Linux dependencies
+        if: matrix.os == 'ubuntu-22.04'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev \
+            libayatana-appindicator3-dev librsvg2-dev patchelf
+
+      - name: Install frontend dependencies
+        working-directory: ui/web-app
+        run: npm ci || npm install
+
+      - uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          projectPath: ui/web-app
+          tauriScript: npx tauri
+          args: --bundles ${{ matrix.bundles }}
+
+      - name: Upload installers
+        uses: actions/upload-artifact@v4
+        with:
+          name: dpcm-studio-${{ matrix.os }}
+          path: |
+            ui/web-app/src-tauri/target/release/bundle/**/*.exe
+            ui/web-app/src-tauri/target/release/bundle/**/*.msi
+            ui/web-app/src-tauri/target/release/bundle/**/*.deb
+            ui/web-app/src-tauri/target/release/bundle/**/*.AppImage
+            ui/web-app/src-tauri/target/release/bundle/**/*.dmg
+          if-no-files-found: warn

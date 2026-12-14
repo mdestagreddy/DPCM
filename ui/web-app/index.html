@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>DPCM Studio</title>
+  </head>
+  <body>
+    <div id="app">
+      <header id="topbar">
+        <div class="brand">
+          <div class="brand-mark" aria-hidden="true"><span></span><span></span><span></span><span></span><span></span></div>
+          <div>
+            <h1>DPCM Studio</h1>
+            <p>Dynamic PCM encoder · decoder · player · inspector · tagger</p>
+          </div>
+        </div>
+        <div id="drop-hint">Drop a <code>.wav</code> or <code>.dpcm</code> file anywhere</div>
+      </header>
+
+      <nav id="tabs" role="tablist">
+        <button data-tab="encode" class="active">Encode</button>
+        <button data-tab="decode">Decode</button>
+        <button data-tab="player">Player</button>
+        <button data-tab="inspector">Inspector</button>
+        <button data-tab="metadata">Metadata</button>
+      </nav>
+
+      <main>
+        <section id="page-encode" class="page active"></section>
+        <section id="page-decode" class="page"></section>
+        <section id="page-player" class="page"></section>
+        <section id="page-inspector" class="page"></section>
+        <section id="page-metadata" class="page"></section>
+      </main>
+
+      <footer id="statusbar">
+        <span id="status-dot"></span>
+        <span id="status-text">Ready — codec core: native C (byte-compatible with dpcm.js)</span>
+        <span id="status-right"></span>
+      </footer>
+    </div>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>
