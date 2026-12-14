@@ -1,23 +1,30 @@
-// Player tab — DPCMPlayer equivalent: the Rust backend decodes the .dpcm to
-// a cached WAV (asset protocol) and the WebView plays it with custom
-// controls, waveform seek, chapters and synced-lyrics highlighting.
-
-import { convertFileSrc } from "@tauri-apps/api/core";
+// Player tab — uses the real DPCMPlayer class from javascript/dpcm.js
+// (loaded as a classic script from public/dpcm.js — see index.html —
+// sync via `npm run sync-js`; classes land on globalThis).
+//
+// DPCMPlayer is an AudioWorklet-based streaming player: load() internally
+// runs DPCMMetadata.read() for tags and DPCMInspector.inspect(bytes, deep)
+// for the stream report (`player.metadata`), then decodes in the worklet
+// thread. This tab drives it through its public API (play/pause/stop/seek/
+// setVolume/setSuppressNoise), renders its tags + deep-inspect report, and
+// adds waveform peaks (computed with the JS DPCMDecoder), chapters and
+// synced-lyrics highlighting on top of the player callbacks/telemetry.
 import { createJobUI, fileRow } from "./job-ui";
-import { parseLrc, type LrcLine } from "./lrc";
+import { barRow, kvTable } from "./inspector";
+import { toLrc } from "./lrc";
 import {
   decodeFile,
-  decodeForPlayer,
   errText,
-  getMetadata,
   pickOpen,
   pickSave,
+  readFileBase64,
   writeTextFile,
 } from "./tauri";
-import type { MetadataData } from "./types";
+import type { InspectorReport } from "./types";
 import {
   baseName,
   el,
+  fmtBytes,
   fmtDurationLong,
   fmtTime,
   newJobId,
@@ -25,39 +32,157 @@ import {
   setStatus,
 } from "./util";
 
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const G: any = globalThis as any;
+
+interface JsLyricLine {
+  timeMs: number;
+  text: string;
+}
+
+interface JsTags {
+  title?: string;
+  artist?: string;
+  album?: string;
+  albumArtist?: string;
+  composer?: string;
+  genre?: string;
+  date?: string;
+  year?: string;
+  bpm?: string;
+  initialKey?: string;
+  track?: string;
+  trackNumber?: number;
+  trackTotal?: number;
+  unsyncedLyrics?: string;
+  lyrics?: { language: string; description: string; text: string }[];
+  syncedLyrics?: { language: string; description: string; lines: JsLyricLine[] } | null;
+  chapters?: { id: string; startTimeMs: number; endTimeMs: number; title: string; subtitle: string; url: string }[];
+  pictures?: { mimeType: string; pictureType: number; description: string; byteLength: number; data: Uint8Array }[];
+  replayGain?: { trackGain?: number; trackPeak?: number; albumGain?: number; albumPeak?: number };
+  popularimeter?: { email: string; rating: number; stars: number; playCount: number };
+  userText?: Record<string, string>;
+  comment?: string;
+  url?: string;
+}
+
+interface Telemetry {
+  currentTimeSec: number;
+  currentSample: number;
+  activeSampleRate: number;
+  channelMode: number;
+  frameFormatId: number;
+  instantKbps: number;
+  bufferHealthSamples: number;
+  recoveredFrames: number;
+  skippedCorruptedBytes: number;
+}
+
 export interface PlayerHandle {
   load(path: string): Promise<void>;
 }
 
-interface LoadedMeta {
-  metadata: MetadataData | null;
-  baseRate: number;
-  sampleFormat: string;
-  encoderTag: string;
-  totalSamples: number;
+const FORMAT_NAMES = ["auto", "uint8", "int16", "int24", "int32", "float32", "adpcm4", "adpcm3", "mdct"];
+const CHANNEL_NAMES = ["INFO", "mono", "stereo L/R", "joint M/S"];
+
+function base64ToBytes(b64: string): Uint8Array {
+  const bin = atob(b64);
+  const out = new Uint8Array(bin.length);
+  const CHUNK = 0x8000;
+  for (let i = 0; i < bin.length; i += CHUNK) {
+    const slice = bin.slice(i, i + CHUNK);
+    for (let j = 0; j < slice.length; j++) out[i + j] = slice.charCodeAt(j);
+  }
+  return out;
+}
+
+/** Port of DPCMInspector.formatSummary()'s rendering, fed with the report
+ * DPCMPlayer already computed during load() (no second deep scan). */
+function summaryFromReport(r: InspectorReport): string {
+  const bd = r.bitDepthDistributionPct;
+  const fmtLabel =
+    r.header.sampleFormat === "mdct"
+      ? "Pure MDCT (Dynamic Sample Rate, Dynamic SFB Quantizer, & Bit Reservoir)"
+      : r.header.autoBitDepth
+        ? `AUTO Bit-Depth (3a:${bd.adpcm3}% | 4a:${bd.adpcm4}% | 8u:${bd.uint8}% | 16s:${bd.int16}% | 24s:${bd.int24}% | 32s:${bd.int32}% | 32f:${bd.float32}% | mdct:${bd.mdct}%)`
+        : `${r.header.bitDepth}-bit ${
+            r.header.sampleFormat.startsWith("adpcm")
+              ? "IMA ADPCM"
+              : r.header.isFloat
+                ? "floating-point"
+                : r.header.bitDepth === 8
+                  ? "unsigned"
+                  : "signed"
+          } (${r.header.sampleFormat})`;
+  const statusLine = r.valid
+    ? "VALID"
+    : `RECOVERABLE / INVALID (${r.error ?? ""} | recovered=${r.stream.recoveredFrames}f, skipped=${r.stream.skippedCorruptedBytes}B)`;
+  const lines = [
+    `=== .DPCM STREAM METADATA ===`,
+    `Status          : ${statusLine}`,
+    `Format          : DPCM v${r.header.version} | ${fmtLabel} | Base ${r.header.baseSampleRate} Hz`,
+    `Stream Mode     : ${
+      r.header.isLiveStream
+        ? "LIVE STREAM (Unbounded)"
+        : r.infoFrame.present
+          ? `FILE (${r.infoFrame.encoderTag} | mode=${r.infoFrame.frameMode} | CRC32=0x${(((r.infoFrame as unknown as Record<string, number>).expectedCRC32 ?? r.infoFrame.expectedCrc32 ?? 0) >>> 0).toString(16).toUpperCase()} | CRC16=${((r.infoFrame as unknown as Record<string, boolean>).hasFrameCRC16 ?? r.infoFrame.hasFrameCrc16) ? "ON" : "OFF"} | ID3Meta=${r.infoFrame.hasMetadata ? "YES" : "NO"})`
+          : "LEGACY STREAM"
+    }`,
+    `Duration        : ${fmtDurationLong(r.stream.durationSec)} (${r.stream.durationSec.toFixed(3)}s | ${r.stream.totalOutputSamples} out samples | overlap=${r.stream.totalOverlapSamples} | delta=${r.stream.netMissingSamplesCompensated})`,
+    `Audio Frames    : ${r.stream.audioFrames} valid frames | ${r.stream.recoveredFrames} recovered (${r.stream.skippedCorruptedBytes} corrupt bytes skipped)`,
+    `Dynamic Rate    : Min ${r.sampleRate.minHz} Hz | Avg ${r.sampleRate.timeWeightedAvgHz} Hz | Max ${r.sampleRate.maxHz} Hz`,
+    `Channel Folding : Mono ${r.channels.monoTimePct}% (${r.channels.monoFrames}f) | Joint M/S ${r.channels.jointStereoTimePct}% (${r.channels.jointStereoFrames}f) | L/R ${r.channels.lrStereoTimePct}% (${r.channels.lrStereoFrames}f)`,
+    `Bitrate         : Avg ${r.bitrate.avgKbps} kbps (${r.bitrate.spaceSavingsPct}% saved vs ${r.bitrate.uncompressedStereoKbps} kbps Stereo PCM)`,
+  ];
+  const m = (r.metadata ?? null) as unknown as JsTags | null;
+  if (m) {
+    const parts: string[] = [];
+    const push = (label: string, v?: string) => {
+      if (v) parts.push(`${label}="${v}"`);
+    };
+    push("Title", m.title);
+    push("Artist", m.artist);
+    push("Album", m.album);
+    if (m.track) parts.push(`Track=${m.track}`);
+    push("Date", m.date);
+    push("Genre", m.genre);
+    push("BPM", m.bpm);
+    push("Key", m.initialKey);
+    if (m.pictures?.length)
+      parts.push(`CoverArt=${m.pictures.length} (${m.pictures[0].mimeType}, ${m.pictures[0].byteLength}B)`);
+    if (m.chapters?.length) parts.push(`Chapters=${m.chapters.length}`);
+    lines.push(`ID3v2.4 Tags    : ${parts.join(" | ") || "0 raw frames"}`);
+  }
+  return lines.join("\n");
 }
 
 export function mountPlayer(page: HTMLElement): PlayerHandle {
   let currentPath = "";
-  let meta: LoadedMeta | null = null;
-  let lyricLines: LrcLine[] = [];
-  let activeLyric = -1;
+  let currentBytes: Uint8Array | null = null;
+  let tags: JsTags | null = null;
+  let coverUrl: string | null = null;
   let peaks: Float32Array | null = null;
+  let activeLyric = -1;
+  let isScrubbing = false;
 
-  const audio = document.createElement("audio");
-  audio.preload = "auto";
-  audio.className = "hidden";
+  const player = new G.DPCMPlayer({
+    suppressNoise: true,
+    volume: 1.0,
+    maxDurationSec: 7200,
+  });
+  // Exposed for debugging / automated verification.
+  G.__dpcmPlayer = player;
 
-  const infoLine = el("p", { class: "hint" }, "No file loaded.");
+  const infoLine = el("p", { class: "hint" }, "No file loaded — DPCMPlayer (AudioWorklet) ready.");
   const inputRow = fileRow("Input .dpcm", "No file selected…", async () => {
     const p = await pickOpen({
-      title: "Choose .dpcm to play",
+      title: "Choose .dpcm to play (DPCMPlayer)",
       filters: [{ name: "DPCM audio", extensions: ["dpcm"] }],
     });
     if (typeof p === "string") await load(p);
   });
 
-  // Waveform canvas (click = seek)
+  // ---- waveform (peaks computed with the JS DPCMDecoder) ----
   const waveWrap = el("div", { class: "wave-wrap" });
   const canvas = document.createElement("canvas");
   canvas.className = "waveform";
@@ -65,7 +190,7 @@ export function mountPlayer(page: HTMLElement): PlayerHandle {
   canvas.height = 140;
   waveWrap.appendChild(canvas);
 
-  const drawWave = (progressRatio = 0): void => {
+  const drawWave = (ratio = 0): void => {
     const ctx = canvas.getContext("2d");
     if (!ctx) return;
     const W = canvas.width;
@@ -77,39 +202,72 @@ export function mountPlayer(page: HTMLElement): PlayerHandle {
       ctx.fillStyle = "#5b6b82";
       ctx.font = "28px system-ui";
       ctx.textAlign = "center";
-      ctx.fillText("Load a .dpcm file to see its waveform", W / 2, H / 2 + 10);
+      ctx.fillText("Waveform appears after analysis decode", W / 2, H / 2 + 10);
       return;
     }
     const n = peaks.length;
-    const playedX = Math.floor(progressRatio * W);
+    const playedX = Math.floor(ratio * W);
     for (let x = 0; x < W; x++) {
-      const idx = Math.floor((x / W) * n);
-      const v = Math.min(1, peaks[idx] || 0);
+      const v = Math.min(1, peaks[Math.floor((x / W) * n)] || 0);
       const h = Math.max(2, v * (H - 12));
       ctx.fillStyle = x < playedX ? "#4dabf7" : "#748ffc";
       ctx.fillRect(x, (H - h) / 2, 1, h);
     }
   };
   canvas.addEventListener("click", (e) => {
-    if (!audio.duration || !Number.isFinite(audio.duration)) return;
+    const dur = player.getDuration();
+    if (!dur || !Number.isFinite(dur)) return;
     const rect = canvas.getBoundingClientRect();
     const ratio = (e.clientX - rect.left) / rect.width;
-    audio.currentTime = Math.min(1, Math.max(0, ratio)) * audio.duration;
+    player.seek(Math.min(1, Math.max(0, ratio)) * dur);
   });
 
-  // Transport controls
+  function computePeaks(bytes: Uint8Array): void {
+    peaks = null;
+    drawWave(0);
+    setTimeout(() => {
+      try {
+        const dec = new G.DPCMDecoder();
+        const { left, right } = dec.decode(bytes) as {
+          left: Float32Array;
+          right: Float32Array;
+        };
+        const buckets = 600;
+        peaks = new Float32Array(buckets);
+        const step = Math.max(1, Math.floor(left.length / buckets));
+        for (let i = 0; i < buckets; i++) {
+          let peak = 0;
+          const base = i * step;
+          for (let j = 0; j < step; j += 16) {
+            const v = Math.max(Math.abs(left[base + j] || 0), Math.abs(right[base + j] || 0));
+            if (v > peak) peak = v;
+          }
+          peaks[i] = peak;
+        }
+        const dur = player.getDuration();
+        drawWave(dur > 0 ? player.getCurrentTime() / dur : 0);
+      } catch {
+        // waveform is decorative; playback continues without it
+      }
+    }, 60);
+  }
+
+  // ---- transport controls (drive DPCMPlayer) ----
   const playBtn = el("button", { class: "btn primary transport", type: "button" }, "▶ Play");
   const stopBtn = el("button", { class: "btn transport", type: "button" }, "■ Stop");
   const timeLabel = el("span", { class: "time-label" }, "00:00.00 / 00:00.00");
-  const seek = document.createElement("input");
-  seek.type = "range";
-  seek.min = "0";
-  seek.max = "1000";
-  seek.value = "0";
-  seek.className = "seek";
-  seek.addEventListener("input", () => {
-    if (audio.duration && Number.isFinite(audio.duration)) {
-      audio.currentTime = (Number(seek.value) / 1000) * audio.duration;
+  const seekSlider = document.createElement("input");
+  seekSlider.type = "range";
+  seekSlider.min = "0";
+  seekSlider.max = "1000";
+  seekSlider.value = "0";
+  seekSlider.className = "seek";
+  seekSlider.addEventListener("pointerdown", () => (isScrubbing = true));
+  seekSlider.addEventListener("pointerup", () => (isScrubbing = false));
+  seekSlider.addEventListener("input", () => {
+    const dur = player.getDuration();
+    if (dur > 0 && Number.isFinite(dur)) {
+      player.seek((Number(seekSlider.value) / 1000) * dur);
     }
   });
   const volWrap = el("label", { class: "vol" });
@@ -119,73 +277,50 @@ export function mountPlayer(page: HTMLElement): PlayerHandle {
   vol.min = "0";
   vol.max = "100";
   vol.value = "100";
+  vol.addEventListener("input", () => player.setVolume(Number(vol.value) / 100));
   volWrap.appendChild(vol);
-  vol.addEventListener("input", () => {
-    audio.volume = Number(vol.value) / 100;
-  });
+
   const loopWrap = el("label", { class: "check-field" });
   const loopChk = document.createElement("input");
   loopChk.type = "checkbox";
-  loopChk.addEventListener("change", () => {
-    audio.loop = loopChk.checked;
-  });
   loopWrap.append(loopChk, el("span", {}, "Loop"));
   const noiseWrap = el("label", { class: "check-field" });
   const noiseChk = document.createElement("input");
   noiseChk.type = "checkbox";
   noiseChk.checked = true;
-  noiseWrap.append(noiseChk, el("span", {}, "Suppress noise (re-decodes)"));
-  noiseChk.addEventListener("change", () => {
-    if (currentPath) {
-      setStatus("Noise suppression changed — re-decoding…", "busy");
-      void load(currentPath, audio.currentTime || 0);
-    }
-  });
+  noiseWrap.append(noiseChk, el("span", {}, "Suppress noise (DPCMPlayer.setSuppressNoise)"));
+  noiseChk.addEventListener("change", () => player.setSuppressNoise(noiseChk.checked));
 
   playBtn.addEventListener("click", () => {
-    if (!audio.src) {
+    if (!player.isLoaded) {
       setStatus("Load a .dpcm file first.", "error");
       return;
     }
-    if (audio.paused) void audio.play();
-    else audio.pause();
+    if (player.isPlaying) player.pause();
+    else void player.play();
   });
-  stopBtn.addEventListener("click", () => {
-    audio.pause();
-    audio.currentTime = 0;
-  });
-  audio.addEventListener("play", () => (playBtn.textContent = "❚❚ Pause"));
-  audio.addEventListener("pause", () => (playBtn.textContent = "▶ Play"));
-  audio.addEventListener("timeupdate", () => {
-    const t = audio.currentTime || 0;
-    const d = audio.duration || 0;
-    timeLabel.textContent = `${fmtTime(t)} / ${fmtTime(d)}`;
-    if (d > 0 && document.activeElement !== seek) {
-      seek.value = String(Math.round((t / d) * 1000));
-    }
-    drawWave(d > 0 ? t / d : 0);
-    updateLyrics(t);
-    updateChapters(t);
-  });
-  audio.addEventListener("loadedmetadata", () => {
-    timeLabel.textContent = `${fmtTime(audio.currentTime || 0)} / ${fmtTime(audio.duration || 0)}`;
-  });
-  audio.addEventListener("error", () => {
-    if (audio.src) setStatus("Playback error in the WebView media engine.", "error");
-  });
+  stopBtn.addEventListener("click", () => player.stop());
 
-  // Right column: cover + tags + chapters + lyrics
+  const telemetryLine = el("p", { class: "hint telemetry-line mono" }, "telemetry: —");
+  const engineLine = el(
+    "p",
+    { class: "hint" },
+    "Engine: DPCMPlayer (AudioWorklet, JS decode in worklet thread) · deep inspect on load via DPCMInspector · tags via DPCMMetadata.read()",
+  );
+
+  // ---- side panels ----
   const coverImg = document.createElement("img");
   coverImg.className = "cover hidden";
   coverImg.alt = "Cover art";
   const tagsBox = el("div", { class: "tags-box" }, el("p", { class: "hint" }, "No tags loaded."));
   const chaptersBox = el("div", { class: "chapters-box" });
   const lyricsBox = el("div", { class: "lyrics-box" }, el("p", { class: "hint" }, "No synced lyrics."));
+  const inspectBox = el("div", { class: "inspect-box" });
 
   const exportLrcBtn = el("button", { class: "btn small", type: "button" }, "Export .lrc");
   exportLrcBtn.addEventListener("click", async () => {
-    const text = meta?.metadata?.syncedLyricsLrc ?? "";
-    if (!text.trim()) {
+    const lines = tags?.syncedLyrics?.lines;
+    if (!lines?.length) {
       setStatus("This file has no synced lyrics (SYLT).", "error");
       return;
     }
@@ -196,14 +331,15 @@ export function mountPlayer(page: HTMLElement): PlayerHandle {
     });
     if (!p) return;
     try {
+      const text = toLrc({ title: tags?.title, artist: tags?.artist, album: tags?.album, syncedLyrics: { lines } });
       await writeTextFile(p, text.endsWith("\n") ? text : text + "\n");
       setStatus(`Exported LRC → ${p}`, "ok");
     } catch (e) {
       setStatus(`LRC export: ${errText(e)}`, "error");
     }
   });
-  const exportWavBtn = el("button", { class: "btn small", type: "button" }, "Export WAV…");
-  const playerJob = createJobUI();
+  const exportWavBtn = el("button", { class: "btn small", type: "button" }, "Export WAV (native decode)…");
+  const exportJob = createJobUI();
   exportWavBtn.addEventListener("click", async () => {
     if (!currentPath) return;
     const p = await pickSave({
@@ -213,27 +349,25 @@ export function mountPlayer(page: HTMLElement): PlayerHandle {
     });
     if (!p) return;
     const jobId = newJobId("dec");
-    await playerJob.watch(jobId);
-    playerJob.setBusy(true, "decoding WAV…");
+    await exportJob.watch(jobId);
+    exportJob.setBusy(true, "decoding WAV…");
     try {
-      await decodeFile(jobId, currentPath, p, {
-        suppressNoise: noiseChk.checked,
-        wavFormat: "pcm16",
-      });
+      await decodeFile(jobId, currentPath, p, { suppressNoise: noiseChk.checked, wavFormat: "pcm16" });
       setStatus(`Exported WAV → ${p}`, "ok");
     } catch (e) {
       setStatus(`WAV export: ${errText(e)}`, "error");
     } finally {
-      playerJob.unwatch(jobId);
-      playerJob.setBusy(false);
+      exportJob.unwatch(jobId);
+      exportJob.setBusy(false);
     }
   });
 
   function updateLyrics(t: number): void {
-    if (!lyricLines.length) return;
+    const lines = tags?.syncedLyrics?.lines;
+    if (!lines?.length) return;
     let idx = -1;
-    for (let i = 0; i < lyricLines.length; i++) {
-      if (lyricLines[i].timeMs / 1000 <= t) idx = i;
+    for (let i = 0; i < lines.length; i++) {
+      if (lines[i].timeMs / 1000 <= t) idx = i;
       else break;
     }
     if (idx === activeLyric) return;
@@ -241,68 +375,77 @@ export function mountPlayer(page: HTMLElement): PlayerHandle {
     lyricsBox.querySelectorAll<HTMLElement>(".lyric-line").forEach((n, i) => {
       n.classList.toggle("active", i === idx);
     });
-    const act = lyricsBox.querySelector<HTMLElement>(".lyric-line.active");
-    act?.scrollIntoView({ block: "center", behavior: "smooth" });
+    lyricsBox.querySelector<HTMLElement>(".lyric-line.active")?.scrollIntoView({ block: "center", behavior: "smooth" });
   }
 
   function updateChapters(t: number): void {
-    const rows = chaptersBox.querySelectorAll<HTMLElement>("[data-chapter]");
-    rows.forEach((n) => {
+    chaptersBox.querySelectorAll<HTMLElement>("[data-chapter]").forEach((n) => {
       const s = Number(n.dataset.start ?? 0) / 1000;
       const e = Number(n.dataset.end ?? 0) / 1000;
       n.classList.toggle("active", t >= s && (e === 0 || t < e));
     });
   }
 
-  function renderMeta(mdata: LoadedMeta): void {
-    const m = mdata.metadata;
+  function renderTags(): void {
     tagsBox.innerHTML = "";
     const rows: [string, string][] = [];
     const push = (k: string, v?: string | number) => {
       if (v !== undefined && v !== "") rows.push([k, String(v)]);
     };
-    push("Title", m?.title);
-    push("Artist", m?.artist);
-    push("Album", m?.album);
-    push("Album artist", m?.albumArtist);
-    push("Track", m?.trackNumber !== undefined ? `${m.trackNumber}${m.trackTotal ? "/" + m.trackTotal : ""}` : m?.track);
-    push("Date", m?.date ?? m?.year);
-    push("Genre", m?.genre);
-    push("BPM", m?.bpm);
-    push("Key", m?.initialKey);
-    rows.push(["Format", `${mdata.sampleFormat} · base ${mdata.baseRate} Hz${mdata.encoderTag ? ` · “${mdata.encoderTag}”` : ""}`]);
-    if (mdata.totalSamples > 0) rows.push(["Duration", fmtDurationLong(mdata.totalSamples / mdata.baseRate)]);
-    const table = el("table", { class: "kv-table" });
-    const tbody = document.createElement("tbody");
-    for (const [k, v] of rows) {
-      const tr = document.createElement("tr");
-      tr.append(el("th", {}, k), el("td", {}, v));
-      tbody.appendChild(tr);
+    push("Title", tags?.title);
+    push("Artist", tags?.artist);
+    push("Album", tags?.album);
+    push("Album artist", tags?.albumArtist);
+    push("Track", tags?.trackNumber !== undefined ? `${tags.trackNumber}${tags.trackTotal ? "/" + tags.trackTotal : ""}` : tags?.track);
+    push("Date", tags?.date ?? tags?.year);
+    push("Genre", tags?.genre);
+    push("BPM", tags?.bpm);
+    push("Key", tags?.initialKey);
+    push("Comment", tags?.comment);
+    push("URL", tags?.url);
+    if (tags?.replayGain) {
+      const rg = tags.replayGain;
+      const parts = [
+        rg.trackGain !== undefined ? `track gain ${rg.trackGain} dB` : "",
+        rg.trackPeak !== undefined ? `track peak ${rg.trackPeak}` : "",
+        rg.albumGain !== undefined ? `album gain ${rg.albumGain} dB` : "",
+        rg.albumPeak !== undefined ? `album peak ${rg.albumPeak}` : "",
+      ].filter(Boolean);
+      if (parts.length) rows.push(["ReplayGain", parts.join(" · ")]);
     }
-    table.appendChild(tbody);
-    tagsBox.appendChild(table);
+    if (tags?.popularimeter) {
+      rows.push(["Rating", `${tags.popularimeter.stars} ★ (${tags.popularimeter.rating}/255, ${tags.popularimeter.playCount} plays)`]);
+    }
+    const utCount = tags?.userText ? Object.keys(tags.userText).length : 0;
+    if (utCount) rows.push(["Custom (TXXX)", `${utCount} field(s)`]);
+    tagsBox.appendChild(kvTable(rows.length ? rows : [["Tags", "(none)"]]));
+  }
 
-    // cover
+  function renderChaptersLyrics(): void {
+    if (coverUrl) {
+      URL.revokeObjectURL(coverUrl);
+      coverUrl = null;
+    }
     coverImg.classList.add("hidden");
-    const pic = m?.pictures?.find((p) => p.pictureType === 3) ?? m?.pictures?.[0];
-    if (pic) {
-      coverImg.src = `data:${pic.mimeType || "image/jpeg"};base64,${pic.dataBase64}`;
+    const pic = tags?.pictures?.find((p) => p.pictureType === 3) ?? tags?.pictures?.[0];
+    if (pic?.data?.length) {
+      coverUrl = URL.createObjectURL(new Blob([pic.data as BlobPart], { type: pic.mimeType || "image/jpeg" }));
+      coverImg.src = coverUrl;
       coverImg.classList.remove("hidden");
     }
 
-    // chapters
     chaptersBox.innerHTML = "";
     chaptersBox.appendChild(el("h4", {}, "Chapters"));
-    if (m?.chapters?.length) {
-      for (const ch of m.chapters) {
+    if (tags?.chapters?.length) {
+      for (const ch of tags.chapters) {
         const row = el(
           "button",
           { class: "chapter-row", type: "button", "data-start": String(ch.startTimeMs), "data-end": String(ch.endTimeMs) },
           `${fmtTime(ch.startTimeMs / 1000)} — ${ch.title || "(untitled)"}`,
         );
         row.addEventListener("click", () => {
-          audio.currentTime = ch.startTimeMs / 1000;
-          void audio.play();
+          player.seek(ch.startTimeMs / 1000);
+          void player.play();
         });
         chaptersBox.appendChild(row);
       }
@@ -310,113 +453,170 @@ export function mountPlayer(page: HTMLElement): PlayerHandle {
       chaptersBox.appendChild(el("p", { class: "hint" }, "No chapters."));
     }
 
-    // lyrics
-    lyricLines = m?.syncedLyricsLrc ? parseLrc(m.syncedLyricsLrc).syncedLyrics.lines : [];
     activeLyric = -1;
     lyricsBox.innerHTML = "";
     lyricsBox.appendChild(el("h4", {}, "Synced lyrics"));
-    if (m?.unsyncedLyrics && !lyricLines.length) {
-      lyricsBox.appendChild(el("pre", { class: "plain-lyrics" }, m.unsyncedLyrics));
-    } else if (lyricLines.length) {
+    const lines = tags?.syncedLyrics?.lines;
+    if (lines?.length) {
       const list = el("div", { class: "lyric-lines" });
-      lyricLines.forEach((l, i) => {
+      lines.forEach((l, i) => {
         const line = el("div", { class: "lyric-line" + (i === 0 ? " first" : "") }, l.text || "♪");
-        line.dataset.idx = String(i);
         line.addEventListener("click", () => {
-          audio.currentTime = l.timeMs / 1000;
-          void audio.play();
+          player.seek(l.timeMs / 1000);
+          void player.play();
         });
         list.appendChild(line);
       });
       lyricsBox.appendChild(list);
+    } else if (tags?.unsyncedLyrics || tags?.lyrics?.length) {
+      lyricsBox.appendChild(el("pre", { class: "plain-lyrics" }, tags.unsyncedLyrics || tags.lyrics![0].text));
     } else {
       lyricsBox.appendChild(el("p", { class: "hint" }, "No synced lyrics."));
     }
   }
 
-  async function computePeaks(src: string): Promise<void> {
-    peaks = null;
-    drawWave(0);
-    try {
-      const resp = await fetch(src);
-      const buf = await resp.arrayBuffer();
-      const AC = window.AudioContext;
-      const ctx = new AC();
-      const decoded = await ctx.decodeAudioData(buf);
-      void ctx.close();
-      const ch0 = decoded.getChannelData(0);
-      const ch1 = decoded.numberOfChannels > 1 ? decoded.getChannelData(1) : ch0;
-      const buckets = 600;
-      peaks = new Float32Array(buckets);
-      const step = Math.max(1, Math.floor(ch0.length / buckets));
-      for (let i = 0; i < buckets; i++) {
-        let peak = 0;
-        const base = i * step;
-        for (let j = 0; j < step; j += 16) {
-          const v = Math.max(Math.abs(ch0[base + j] || 0), Math.abs(ch1[base + j] || 0));
-          if (v > peak) peak = v;
-        }
-        peaks[i] = peak;
-      }
-      drawWave(audio.duration ? (audio.currentTime || 0) / audio.duration : 0);
-    } catch {
-      // waveform is decorative; playback continues without it
+  function renderInspect(report: InspectorReport | null): void {
+    inspectBox.innerHTML = "";
+    inspectBox.appendChild(el("h4", {}, "Stream inspect (DPCMInspector, deep scan on load)"));
+    if (!report) {
+      inspectBox.appendChild(el("p", { class: "hint" }, "No report yet — load a file."));
+      return;
     }
+    if (report.error) {
+      inspectBox.appendChild(el("div", { class: "alert error" }, `⚠ ${report.error}`));
+    }
+    const cards = el("div", { class: "stat-cards" });
+    const card = (label: string, value: string, sub = "") => {
+      const c = el("div", { class: "stat-card" });
+      c.append(el("span", { class: "stat-label" }, label), el("strong", {}, value));
+      if (sub) c.appendChild(el("span", { class: "stat-sub" }, sub));
+      return c;
+    };
+    cards.append(
+      card(report.valid ? "● VALID" : "● RECOVERABLE / INVALID", fmtBytes(currentBytes?.byteLength ?? 0), `${report.header.sampleFormat} · ${report.header.baseSampleRate} Hz`),
+      card("Duration", fmtDurationLong(report.stream.durationSec), `${report.stream.totalOutputSamples.toLocaleString()} out samples`),
+      card("Audio frames", report.stream.audioFrames.toLocaleString(), `${report.stream.corruptedFrames} corrupt · ${report.stream.recoveredFrames} recovered`),
+      card("Avg bitrate", `${report.bitrate.avgKbps} kbps`, `${report.bitrate.spaceSavingsPct}% saved vs PCM`),
+    );
+    inspectBox.appendChild(cards);
+
+    // NOTE: the JS inspector report uses snake_case distribution keys
+    // (low_under_12k, …) unlike the Rust backend's camelCase serialization.
+    const d = report.sampleRate.distributionPct as unknown as Record<string, number>;
+    const dist = el("div", { class: "dist-grid" });
+    const distCard = (title: string, rows: HTMLElement[]) => {
+      const c = el("div", { class: "card" });
+      c.appendChild(el("h3", {}, title));
+      for (const row of rows) c.appendChild(row);
+      return c;
+    };
+    dist.append(
+      distCard("Sample-rate distribution (time %)", [
+        barRow("< 12 kHz", d.low_under_12k ?? 0),
+        barRow("12–24 kHz", d.mid_12k_24k ?? 0),
+        barRow("24–40 kHz", d.high_24k_40k ?? 0),
+        barRow("40–48 kHz", d.full_40k_48k ?? 0),
+        barRow("> 48 kHz (hi-res)", d.hires_48k_plus ?? 0),
+      ]),
+      distCard("Bit-depth distribution (time %)", [
+        barRow("MDCT", report.bitDepthDistributionPct.mdct),
+        barRow("float32", report.bitDepthDistributionPct.float32),
+        barRow("int32", report.bitDepthDistributionPct.int32),
+        barRow("int24", report.bitDepthDistributionPct.int24),
+        barRow("int16", report.bitDepthDistributionPct.int16),
+        barRow("uint8", report.bitDepthDistributionPct.uint8),
+        barRow("ADPCM4", report.bitDepthDistributionPct.adpcm4),
+        barRow("ADPCM3", report.bitDepthDistributionPct.adpcm3),
+      ]),
+      distCard("Channel folding (time %)", [
+        barRow("Mono", report.channels.monoTimePct),
+        barRow("Joint M/S", report.channels.jointStereoTimePct),
+        barRow("L/R stereo", report.channels.lrStereoTimePct),
+      ]),
+    );
+    inspectBox.appendChild(dist);
+
+    const sumCard = el("div", { class: "card" });
+    sumCard.appendChild(el("h3", {}, "formatSummary()"));
+    sumCard.appendChild(el("pre", { class: "summary-pre mono" }, summaryFromReport(report)));
+    inspectBox.appendChild(sumCard);
   }
 
-  const jobUI = createJobUI();
-  async function load(path: string, seekTo = 0): Promise<void> {
+  // ---- DPCMPlayer callbacks ----
+  player.onLoad = (_meta: unknown, _duration: number, jsTags: JsTags | null) => {
+    tags = jsTags;
+    const report = (player.metadata ?? null) as InspectorReport | null;
+    renderTags();
+    renderChaptersLyrics();
+    renderInspect(report);
+    const dur = player.getDuration();
+    timeLabel.textContent = `${fmtTime(0)} / ${fmtTime(dur)}`;
+    infoLine.textContent =
+      `${baseName(currentPath)} · ${report?.header.baseSampleRate ?? "?"} Hz · ${fmtDurationLong(dur)} · ` +
+      `${report?.header.sampleFormat ?? "?"} · ${report?.stream.audioFrames ?? "?"} frames` +
+      (report && !report.valid ? ` · ⚠ ${report.error ?? "recoverable errors"}` : "");
+    setStatus(`DPCMPlayer loaded ${baseName(currentPath)} — press Play.`, "ok");
+    if (currentBytes) computePeaks(currentBytes);
+  };
+  player.onTimeUpdate = (t: Telemetry) => {
+    const dur = player.getDuration();
+    timeLabel.textContent = `${fmtTime(t.currentTimeSec)} / ${fmtTime(dur)}`;
+    if (dur > 0 && Number.isFinite(dur) && !isScrubbing && document.activeElement !== seekSlider) {
+      seekSlider.value = String(Math.round((t.currentTimeSec / dur) * 1000));
+    }
+    if (dur > 0) drawWave(t.currentTimeSec / dur);
+    updateLyrics(t.currentTimeSec);
+    updateChapters(t.currentTimeSec);
+    telemetryLine.textContent =
+      `telemetry: ${t.activeSampleRate} Hz · ${FORMAT_NAMES[t.frameFormatId] ?? t.frameFormatId} · ` +
+      `${CHANNEL_NAMES[t.channelMode] ?? t.channelMode} · ${t.instantKbps.toFixed(1)} kbps · ` +
+      `buffer ${t.bufferHealthSamples} smp · recovered ${t.recoveredFrames}f · skipped ${t.skippedCorruptedBytes}B`;
+  };
+  player.onPlay = () => {
+    playBtn.textContent = "❚❚ Pause";
+  };
+  player.onPause = () => {
+    playBtn.textContent = "▶ Play";
+  };
+  player.onEnded = () => {
+    playBtn.textContent = "▶ Play";
+    if (loopChk.checked) {
+      player.seek(0);
+      void player.play();
+    }
+  };
+  player.onError = (err: unknown) => {
+    const msg = err instanceof Error ? err.message : String(err);
+    infoLine.textContent = `⚠ ${msg}`;
+    setStatus(`DPCMPlayer: ${msg}`, "error");
+  };
+
+  async function load(path: string): Promise<void> {
     currentPath = path;
     inputRow.setPath(path);
-    audio.pause();
-    audio.removeAttribute("src");
+    infoLine.textContent = `Loading ${baseName(path)}… (DPCMPlayer: tags + deep inspect + worklet decode)`;
+    setStatus(`Loading ${baseName(path)} in DPCMPlayer…`, "busy");
+    tags = null;
     peaks = null;
     drawWave(0);
-    infoLine.textContent = `Loading ${baseName(path)}…`;
-    const jobId = newJobId("play");
-    jobUI.setBusy(true, "decoding for playback…");
-    await jobUI.watch(jobId);
     try {
-      const [metaRes, dec] = await Promise.all([
-        getMetadata(path).catch(() => null),
-        decodeForPlayer(jobId, path, noiseChk.checked),
-      ]);
-      if (metaRes) {
-        meta = {
-          metadata: metaRes.metadata ?? null,
-          baseRate: metaRes.info.baseRate,
-          sampleFormat: metaRes.info.sampleFormat ?? "?",
-          encoderTag: metaRes.info.encoderTag,
-          totalSamples: metaRes.info.totalOutputSamples ?? dec.outputSamples,
-        };
-        renderMeta(meta);
-      }
-      const src = convertFileSrc(dec.outputPath);
-      audio.src = src;
-      await new Promise<void>((resolve) => {
-        const done = () => resolve();
-        audio.addEventListener("loadedmetadata", done, { once: true });
-        audio.addEventListener("error", done, { once: true });
-        setTimeout(done, 4000);
-      });
-      if (seekTo > 0) audio.currentTime = seekTo;
-      infoLine.textContent = `${baseName(path)} · ${dec.sampleRate} Hz · ${fmtDurationLong(dec.outputSamples / dec.sampleRate)} · decoded preview WAV in app cache`;
-      setStatus(`Loaded ${baseName(path)} — press Play.`, "ok");
-      void computePeaks(src);
+      const b64 = await readFileBase64(path);
+      const bytes = base64ToBytes(b64);
+      currentBytes = bytes;
+      // let the status line paint before the synchronous deep inspect in load()
+      await new Promise((r) => setTimeout(r, 30));
+      await player.load(bytes, false);
     } catch (e) {
       infoLine.textContent = `⚠ ${errText(e)}`;
       setStatus(`Player load failed: ${errText(e)}`, "error");
-    } finally {
-      jobUI.unwatch(jobId);
-      jobUI.setBusy(false);
     }
   }
 
   const transport = el("div", { class: "transport-row" });
-  transport.append(playBtn, stopBtn, seek, timeLabel, volWrap, loopWrap, noiseWrap);
+  transport.append(playBtn, stopBtn, seekSlider, timeLabel, volWrap, loopWrap, noiseWrap);
 
   const mainCol = el("div", { class: "player-main" });
-  mainCol.append(waveWrap, transport, jobUI.box, playerJob.box);
+  mainCol.append(waveWrap, transport, telemetryLine, engineLine, exportJob.box);
   const sideCol = el("div", { class: "player-side" });
   const sideActions = el("div", { class: "btn-row" });
   sideActions.append(exportLrcBtn, exportWavBtn);
@@ -424,7 +624,8 @@ export function mountPlayer(page: HTMLElement): PlayerHandle {
   const layout = el("div", { class: "player-layout" });
   layout.append(mainCol, sideCol);
 
-  page.append(el("h2", {}, "Player"), inputRow.wrap, infoLine, layout, audio);
+  page.append(el("h2", {}, "Player (DPCMPlayer)"), inputRow.wrap, infoLine, layout, inspectBox, exportJob.box);
+  renderInspect(null);
   drawWave(0);
 
   return { load };

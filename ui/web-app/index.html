@@ -4,6 +4,11 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>DPCM Studio</title>
+    <!-- DPCMPlayer/DPCMDecoder/DPCMInspector from javascript/dpcm.js.
+         Loaded as a classic script on purpose: DPCMPlayer builds its
+         AudioWorklet blob from Class.toString(), which breaks under
+         bundler minification. Keep unminified (public/dpcm.js). -->
+    <script src="./dpcm.js"></script>
   </head>
   <body>
     <div id="app">

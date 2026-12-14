@@ -12,17 +12,17 @@ export interface InspectorHandle {
   run(): Promise<void>;
 }
 
-function barRow(label: string, pct: number): HTMLElement {
+export function barRow(label: string, pct: number): HTMLElement {
   const row = el("div", { class: "bar-row" });
   const fillWrap = el("div", { class: "bar-track" });
   const fill = el("div", { class: "bar-fill" });
   fill.style.width = `${Math.min(100, Math.max(0, pct))}%`;
   fillWrap.appendChild(fill);
-  row.append(el("span", { class: "bar-label" }, label), fillWrap, el("span", { class: "bar-val" }, `${pct.toFixed(1)}%`));
+  row.append(el("span", { class: "bar-label" }, label), fillWrap, el("span", { class: "bar-val" }, `${(pct ?? 0).toFixed(1)}%`));
   return row;
 }
 
-function kvTable(rows: [string, string][]): HTMLElement {
+export function kvTable(rows: [string, string][]): HTMLElement {
   const t = el("table", { class: "kv-table" });
   const tb = document.createElement("tbody");
   for (const [k, v] of rows) {

@@ -14,11 +14,12 @@ as `javascript/dpcm.js`, built as a single native binary per OS:
 
 ```
 ui/web-app/
+├─ public/dpcm.js           Vendored javascript/dpcm.js (classic script, sync: `npm run sync-js`)
 ├─ src/                     TypeScript frontend (Vite, no framework)
 │  ├─ encode.ts             DPCMEncoder tab (all encoder options + presets + tag form)
 │  ├─ decode.ts             DPCMDecoder tab (WAV out, noise suppression, sample-accurate seek)
-│  ├─ player.ts             DPCMPlayer equivalent (WebView playback of a decoded preview WAV,
-│  │                        waveform seek, chapters, synced-lyrics highlight, cover art)
+│  ├─ player.ts             Real DPCMPlayer (AudioWorklet) + its deep-inspect report,
+│  │                        tags/chapters/lyrics panels, waveform from JS DPCMDecoder
 │  ├─ inspector.ts          DPCMInspector report (deep/shallow scan, distributions, summary)
 │  ├─ metadata.ts           DPCMMetadata read/write/update/remove (in-place patch)
 │  ├─ metadata-form.ts      shared tag editor (text fields, TXXX, CHAP, APIC, RVA2, POPM, SYLT/LRC)
@@ -48,7 +49,7 @@ fallback for standalone builds of this folder.
 | `DPCMEncoder` (8 modes: auto, uint8, int16, int24, int32, float32, adpcm3, adpcm4, mdct; maxBitrate; frameMode auto/fixed; overlap; CRC16; stereo modes/threshold; psychoacoustic/intensity-stereo/bit-reservoir; MDCT block size; min/max bit depth; encoderTag; format switching) | **Encode** tab — every option from the JS constructor is exposed, with presets (Lossless PCM16, MDCT ~128 kbps psycho, ADPCM3 tiny, 32f, Auto) |
 | `DPCMEncoder.encodeFromPCM` inputs | WAV files (PCM 8/16/24/32 + float32, mono/stereo) probed before encoding |
 | `DPCMDecoder` (+`setSuppressNoise`, `seekToSample`) | **Decode** tab (PCM16/float32 WAV out, `--start` sample-accurate seek) and Player re-decode |
-| `DPCMPlayer` (play/pause/stop/seek/volume/loop, telemetry, tags, chapters) | **Player** tab: custom transport, waveform click-seek, volume/loop, chapter list, live telemetry (time / duration / rate), cover art, synced-lyrics karaoke highlight + click-to-seek, LRC export, WAV export |
+| `DPCMPlayer` (AudioWorklet streaming decode; `load/play/pause/stop/seek/setVolume/setSuppressNoise`, telemetry callbacks; internally `DPCMMetadata.read()` + deep `DPCMInspector.inspect()`) | **Player** tab: the actual `DPCMPlayer` class from `dpcm.js` (vendored unminified in `public/dpcm.js` — its worklet blob is built from `Class.toString()`, so it must not be bundled/minified) driving transport/volume/loop/noise-suppression, with its deep-inspect report rendered in full (stat cards, rate/bit-depth/channel distributions, `formatSummary()` text), live telemetry line (active rate, frame format, channel mode, instant kbps, buffer/health, recovered frames), tags, cover art, chapters, synced-lyrics karaoke, waveform click-seek, LRC export, WAV export (native decoder) |
 | `DPCMInspector` (`inspect(deepScan)`, `formatSummary()`) | **Inspector** tab: validity + corruption recovery counts, duration/frames/bitrate cards, sample-rate & bit-depth & channel-folding distributions, header/INFO/stream tables, the exact `formatSummary()` text |
 | `DPCMMetadata` (`encodePayload/decodePayload/read/write/update/remove`) | **Metadata** tab: load tags, edit all ID3v2.4 text fields (TIT2…WCOP), TRCK/TPOS numbers, COMM, USLT, SYLT, TXXX custom fields, WXXX URL, RVA2 replaygain, POPM rating/play-count, CHAP chapters, APIC cover art (type/description), PRIV + raw frames preserved — then **Write** (replace), **Update** (merge only touched fields, empty = delete, mirroring JS null-deletes) or **Remove** (strip), all patched in place: only the META frame and the global `totalFrames` change, audio bytes are copied verbatim |
 | `DPCMLrcHelper` (`parseLrc`, `toLrc`) | LRC import/export in the metadata form and the player (`.lrc` → SYLT on encode/patch, SYLT → `.lrc` on export) |
@@ -123,11 +124,14 @@ containing the `.exe`/`.msi`, `.deb`/`.AppImage` and `.dmg` installers.
 - **Progress & cancel:** encode/decode stream `dpcm://progress` events
   (samples + bytes in/out); the Cancel buttons set a per-job flag checked by
   the chunk loops. A cancelled job leaves the partial output file on disk.
-- **Player preview:** playing decodes a preview WAV into the app cache dir
-  (`decode_for_player`) and streams it through the asset protocol
-  (`$APPCACHE/**` scope). Toggling *Suppress noise* re-decodes from the current
-  position. Closing the app leaves cache files behind; they are overwritten by
-  job name on reuse.
+- **Player:** playback is the JS `DPCMPlayer` decoding in an AudioWorklet
+  thread (no preview WAV, no asset protocol on this path). *Suppress noise*
+  calls `player.setSuppressNoise()` live in the worklet. The tab also runs the
+  JS `DPCMDecoder` once per file to compute waveform peaks. Note the worklet
+  blob is generated from `Class.toString()` of the unminified classes, which
+  is why `dpcm.js` ships as a classic script from `public/` instead of being
+  bundled — keep it that way (sync with `npm run sync-js` after editing
+  `javascript/dpcm.js`).
 - **Inspector fidelity:** the Rust inspector mirrors JS `inspect()` —
   including the MDCT exact-sample cursor, corruption resync scanning, and the
   shallow-scan early return when an INFO frame is present — using the core's
