@@ -2,7 +2,11 @@
 
 **Bahasa Indonesia** | [English](README.en.md)
 
-Porting codec **Dynamic PCM (.dpcm)** dari implementasi JavaScript
+**DPCM (Dynamic PCM)** adalah codec audio fleksibel yang mendukung 8 mode —
+adpcm3, adpcm4, uint8, int16, int24, int32, float32, dan mdct — serta
+mencakup fitur-fitur yang tidak ditemukan pada codec populer.
+
+Berikut adalah porting codec tersebut dari implementasi JavaScript
 ([`javascript/dpcm.js`](javascript/dpcm.js)) ke **FFmpeg** sebagai codec dan
 format native (`libavcodec` + `libavformat`), dengan hasil yang
 **byte-compatible** dua arah:

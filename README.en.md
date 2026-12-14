@@ -2,10 +2,14 @@
 
 **English** | [Bahasa Indonesia](README.md)
 
-Porting of the **Dynamic PCM (.dpcm)** codec from the JavaScript
-implementation ([`javascript/dpcm.js`](javascript/dpcm.js)) to **FFmpeg**
-as a native codec and format (`libavcodec` + `libavformat`), with
-**byte-compatible** results in both directions:
+**DPCM (Dynamic PCM)** is a flexible audio codec that supports 8 modes —
+adpcm3, adpcm4, uint8, int16, int24, int32, float32, and mdct — and includes
+features not found in popular codecs.
+
+Below is a porting of that codec from the JavaScript implementation
+([`javascript/dpcm.js`](javascript/dpcm.js)) to **FFmpeg** as a native codec
+and format (`libavcodec` + `libavformat`), with **byte-compatible** results
+in both directions:
 
 - `.dpcm` files produced by the JS encoder can be played/decoded by ffmpeg, and vice versa.
 - ffmpeg encoding produces files identical byte-for-byte to the JS encoder

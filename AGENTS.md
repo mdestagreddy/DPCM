@@ -2,7 +2,11 @@
 
 ## Project overview
 
-Porting of the **Dynamic PCM (.dpcm)** codec from `javascript/dpcm.js`
+**DPCM (Dynamic PCM)** is a flexible audio codec that supports 8 modes —
+adpcm3, adpcm4, uint8, int16, int24, int32, float32, and mdct — and includes
+features not found in popular codecs.
+
+This repo ports that codec from `javascript/dpcm.js`
 (9,642 lines: encoder, decoder, MDCT + psychoacoustics, range coder,
 metadata) to **FFmpeg** as a native codec/format inside the FFmpeg master
 checkout in `ffmpeg/`, plus a standalone C port (no FFmpeg) in `native/`.
