@@ -223,7 +223,7 @@ Referensi dibuat oleh `tests/gen_ref.js` / `tests/gen_meta_ref.js` dari
 ## Implementasi native standalone
 
 Di [`native/`](native/) ada porting mandiri yang sama dalam C biasa
-(tanpa dependensi FFmpeg): library + tool CLI `dpcm` (`enc`/`dec`/`info`),
+(tanpa dependensi FFmpeg): library + tool CLI `dpcm` (`enc`/`dec`/`play`/`info`),
 build dengan `make` saja, dan terverifikasi byte-identical terhadap
 referensi JS (jalur scalar selalu bit-exact; tidak ada AVTX di versi native).
 Tag encoder default native sama seperti port FFmpeg: `DPCM v1.1`.

@@ -23,6 +23,7 @@
 #include "dpcm_enc.h"
 #include "dpcm_file.h"
 #include "dpcm_meta.h"
+#include "player.h"
 #include "wav.h"
 
 static void usage(FILE *f)
@@ -31,6 +32,7 @@ static void usage(FILE *f)
         "Usage:\n"
         "  dpcm enc [options] input.wav output.dpcm\n"
         "  dpcm dec [options] input.dpcm output.wav\n"
+        "  dpcm play [options] input.dpcm\n"
         "  dpcm info input.dpcm\n"
         "\n"
         "Encode options:\n"
@@ -63,7 +65,10 @@ static void usage(FILE *f)
         "Decode options:\n"
         "  --no-suppress-noise\n"
         "  --wav-format pcm16|float32 (default pcm16)\n"
-        "  --start SECONDS       start decoding at position (seconds)\n");
+        "  --start SECONDS       start decoding at position (seconds)\n"
+        "Play options:\n"
+        "  --start SECONDS, --loop, --volume X (0..2), --no-suppress-noise\n"
+        "  Controls while playing: space=pause, +/- volume, q=quit\n");
 }
 
 static FILE *xopen(const char *path, const char *mode)
@@ -423,6 +428,49 @@ done:
     return ret;
 }
 
+/* ---------------- play ---------------- */
+
+static int cmd_play(int argc, char **argv)
+{
+    DPCMPlayOptions opts;
+    const char *in_path = NULL;
+    FILE *fin = NULL;
+    int i, ret = 1;
+
+    memset(&opts, 0, sizeof(opts));
+    opts.suppress_noise = 1;
+    opts.volume = 1.0f;
+    for (i = 0; i < argc; i++) {
+        const char *a = argv[i];
+        const char *v = (i + 1 < argc) ? argv[i + 1] : NULL;
+        if (!strcmp(a, "--no-suppress-noise")) opts.suppress_noise = 0;
+        else if (!strcmp(a, "--loop")) opts.loop = 1;
+        else if (!strcmp(a, "--volume")) {
+            if (!v) { fprintf(stderr, "--volume needs a value\n"); return 1; }
+            opts.volume = (float)atof(v);
+            if (opts.volume < 0) opts.volume = 0;
+            if (opts.volume > 2) opts.volume = 2;
+            i++;
+        }
+        else if (!strcmp(a, "--start")) {
+            if (!v) { fprintf(stderr, "--start needs a value\n"); return 1; }
+            opts.start_seconds = atof(v);
+            i++;
+        }
+        else if ((a[0] != '-' || !strcmp(a, "-")) && !in_path) in_path = a;
+        else { fprintf(stderr, "unknown option: %s\n", a); usage(stderr); return 1; }
+    }
+    if (!in_path) { usage(stderr); return 1; }
+
+    fin = xopen(in_path, "rb");
+    if (!fin) { fprintf(stderr, "cannot open %s\n", in_path); return 1; }
+    ret = dpcm_player_play_file(fin, &opts);
+    if (ret < 0)
+        fprintf(stderr, "playback failed (no audio device?)\n");
+    xclose(fin, in_path);
+    return ret == 1 ? 0 : (ret < 0 ? 1 : 0);
+}
+
 /* ---------------- info ---------------- */
 
 static int cmd_info(int argc, char **argv)
@@ -494,6 +542,8 @@ static int dpcm_main(int argc, char **argv)
         return cmd_enc(argc - 2, argv + 2);
     if (!strcmp(argv[1], "dec") || !strcmp(argv[1], "decode"))
         return cmd_dec(argc - 2, argv + 2);
+    if (!strcmp(argv[1], "play"))
+        return cmd_play(argc - 2, argv + 2);
     if (!strcmp(argv[1], "info"))
         return cmd_info(argc - 2, argv + 2);
     if (!strcmp(argv[1], "--help") || !strcmp(argv[1], "-h") || !strcmp(argv[1], "help")) {

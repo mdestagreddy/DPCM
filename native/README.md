@@ -37,8 +37,15 @@ dijalankan saat build (hanya build host yang di-smoke-test).
 ```bash
 ./dpcm enc [options] input.wav output.dpcm
 ./dpcm dec [options] input.dpcm output.wav
+./dpcm play [options] input.dpcm
 ./dpcm info input.dpcm
 ```
+
+Pemutar (`play`) memakai backend audio platform: WinMM di Windows, ALSA
+(dimuat via `dlopen`, hanya perlu runtime `libasound2` di Linux), dan
+CoreAudio di macOS. Opsi: `--start SECONDS`, `--loop`, `--volume X`,
+`--no-suppress-noise`. Kontrol saat bermain (bila stdin terminal):
+spasi = jeda/lanjut, `+`/`-` = volume, `q` = berhenti.
 
 Input/output `-` berarti stdin/stdout biner (encode ke pipe menghasilkan
 header LIVE_STREAM tanpa INFO, sama seperti mode streaming JS).
@@ -66,7 +73,8 @@ Decode mendukung `--wav-format pcm16|float32` (default `pcm16`),
 | `dpcm_file.{c,h}` | Container `.dpcm`: writer (global/INFO/META + statistik + patch) dan reader (scan, resync, seek) |
 | `dpcm_meta.{c,h}` | Codec payload META schema v1 (teks, COMM/USLT/SYLT, TXXX, RVA2, POPM, APIC, CHAP, PRIV) |
 | `wav.{c,h}` | WAV reader (PCM 8/16/24/32 + float) dan writer (PCM16/float32) |
-| `main.c` | CLI `enc`/`dec`/`info` |
+| `main.c` | CLI `enc`/`dec`/`play`/`info` |
+| `player.c` | Pemutar audio: ring buffer decode→device (WinMM/ALSA/CoreAudio) |
 | `verify_native.py` | Verifikasi vs referensi JS di `../tests/ref/` |
 
 ## Verifikasi

@@ -32,7 +32,7 @@ port, not upstream FFmpeg (see "Updating FFmpeg upstream").
 | `ffmpeg/libavformat/dynpcm*.{c,h}` | Format: `dynpcmdec.c` demuxer, `dynpcmenc.c` muxer, `dynpcmmeta.c` META payload codec |
 | `ffmpeg/libavcodec/codec_id.h`, `codec_desc.c`, `allcodecs.c`; `libavformat/allformats.c`; `configure`; `Makefile` ×2 | Codec/format registration |
 | `dist/` | `ffmpeg.exe`/`ffprobe.exe`/`ffplay.exe`/`dpcm.exe` (native) + all runtime DLLs (66 files) |
-| `native/` | Standalone C port: `dpcm_enc.c`, `dpcm_dec.c`, `dpcm_file.c`, `dpcm_meta.c`, `wav.c`, `main.c` (CLI), `dynpcm_mdct.c`, `dynpcm_common.c`, `dpcm.h`, `Makefile`, `verify_native.py`, `build_native.py`, `README.md` |
+| `native/` | Standalone C port: `dpcm_enc.c`, `dpcm_dec.c`, `dpcm_file.c`, `dpcm_meta.c`, `wav.c`, `player.c`, `main.c` (CLI), `dynpcm_mdct.c`, `dynpcm_common.c`, `dpcm.h`, `Makefile`, `verify_native.py`, `build_native.py`, `README.md` |
 | `tests/` | Verification harness + reference vectors (`ref/`, generated — never edit by hand, regenerate from JS) |
 
 Filenames are deliberately `dynpcm*` because `libavcodec/dpcm.c` already
@@ -46,9 +46,11 @@ JS class → C mapping: `DPCMEncoder`→`dynpcmenc.c`,
 `dynpcm_mdct.c`, `DPCMMetadata`→`dynpcmmeta.c`, global helpers→`dynpcm_common.c`.
 In `native/` the counterparts are named `dpcm_enc.c`, `dpcm_dec.c`,
 `dpcm_meta.c` (+ `dpcm_file.c` for the container, `wav.c` for WAV IO,
-`main.c` for the CLI); the DSP core (`dynpcm_mdct.c`, `dynpcm_common.c`) is
-copied from the FFmpeg port with `libavutil` dependencies replaced by shims
-in `dpcm.h`.
+`player.c` for the WinMM/ALSA/CoreAudio player, `main.c` for the CLI); the
+DSP core (`dynpcm_mdct.c`, `dynpcm_common.c`) is copied from the FFmpeg
+port with `libavutil` dependencies replaced by shims in `dpcm.h`
+(threading is a small custom abstraction: pthread on MinGW/POSIX,
+Win32 threads on MSVC).
 `DPCMPlayer`, `DPCMInspector`, `DPCMLrcHelper` are **not** ported (browser
 UI; their counterparts are ffplay/ffprobe and the metadata mapping).
 

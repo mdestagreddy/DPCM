@@ -29,7 +29,7 @@ import sys
 
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 SOURCES = [
-    "main.c", "wav.c", "dpcm_file.c", "dpcm_meta.c",
+    "main.c", "wav.c", "player.c", "dpcm_file.c", "dpcm_meta.c",
     "dpcm_dec.c", "dpcm_enc.c", "dynpcm_common.c", "dynpcm_mdct.c",
 ]
 ANDROID_TRIPLES = {
@@ -175,14 +175,20 @@ def build_host(target_os, compiler_arg, build_type, out_dir, binary_name, dry):
     opt = ["-O2"] if build_type == "Release" else ["-O0", "-g"]
 
     def gcc_cmd(cc):
-        cmd = [cc, "-std=gnu11", *opt, "-Wall", "-Wextra", "-o", out, *srcs, "-lm"]
+        cmd = [cc, "-std=gnu11", *opt, "-Wall", "-Wextra", "-pthread",
+               "-o", out, *srcs, "-lm"]
         if target_os == "windows":
             cmd.append("-municode")  # wide argv entry (wmain) on MinGW
+            cmd.append("-lwinmm")    # player audio backend
+        elif target_os == "linux":
+            cmd.append("-ldl")       # player loads ALSA via dlopen
+        elif target_os == "macos":
+            cmd += ["-framework", "CoreAudio", "-framework", "AudioUnit"]
         return cmd
 
     def cl_cmd(vcvars):
         flags = ["/nologo", "/std:c11", "/O2" if build_type == "Release" else "/Od",
-                 "/W3", "/MD", f"/Fe:{out}", *srcs]
+                 "/W3", "/MD", f"/Fe:{out}", *srcs, "winmm.lib"]
         inner = f'cl {" ".join(flags)}'
         # vcvarsall sets INCLUDE/LIB; run through cmd.exe
         return (f'cmd.exe /c ""{vcvars}" x64 && {inner}"'), True
@@ -242,7 +248,7 @@ def build_host(target_os, compiler_arg, build_type, out_dir, binary_name, dry):
             return run(cmd_str, SCRIPT_DIR, dry=dry, shell=True)
         cmd = [path, "/nologo", "/std:c11",
                "/O2" if build_type == "Release" else "/Od", "/W3", "/MD",
-               f"/Fe:{out}", *srcs]
+               f"/Fe:{out}", *srcs, "winmm.lib"]
         return run(cmd, SCRIPT_DIR, dry=dry)
     # MinGW/MSYS2 gcc needs its own bin dir on PATH to spawn cc1/as/ld
     # when invoked from a process without the MSYS2 environment.
@@ -282,7 +288,8 @@ def build_android(arch, api, build_type, out_dir, dry, ndk_cc=None):
                     log(f"error: NDK clang for {triple}{api} not found under {ndk}.")
                     return 1
     log(f"compiler: {cc}")
-    cmd = [cc, "-std=gnu11", *opt, "-Wall", "-Wextra", "-o", out, *srcs, "-lm"]
+    cmd = [cc, "-std=gnu11", *opt, "-Wall", "-Wextra", "-pthread",
+           "-o", out, *srcs, "-lm"]
     cc_dir = os.path.dirname(os.path.abspath(cc)) if os.path.sep in cc else None
     # .cmd wrappers (legacy NDK) are launched directly: modern Python
     # subprocess handles .bat/.cmd via cmd.exe internally.
@@ -361,6 +368,19 @@ def main(argv=None):
     if not args.dry_run and os.path.exists(out_path):
         size = os.path.getsize(out_path)
         log(f"built {out_path} ({size} bytes)")
+        if target == "windows":
+            # Copy MinGW runtime DLLs next to the binary so it runs
+            # standalone (winpthreads is needed for the player threads).
+            cc = None
+            if args.compiler in ("gcc", "clang"):
+                cc = find_on_path([args.compiler])
+            if not cc and args.compiler in ("auto", "gcc", "clang"):
+                cc = find_gcc_like_windows()
+            if cc:
+                for dll in ("libwinpthread-1.dll", "libgcc_s_seh-1.dll"):
+                    src_dll = os.path.join(os.path.dirname(cc), dll)
+                    if os.path.exists(src_dll):
+                        shutil.copy2(src_dll, os.path.join(out_dir, dll))
         if target == "android":
             with open(out_path, "rb") as f:
                 magic = f.read(4)
@@ -369,7 +389,10 @@ def main(argv=None):
             else:
                 log("warning: output is not an ELF binary")
         elif not args.no_smoke:
-            r = subprocess.run([out_path, "--help"], capture_output=True, text=True)
+            smoke_env = dict(os.environ)
+            smoke_env["PATH"] = out_dir + os.pathsep + smoke_env.get("PATH", "")
+            r = subprocess.run([out_path, "--help"], capture_output=True,
+                               text=True, env=smoke_env)
             if r.returncode == 0 and "dpcm" in (r.stdout + r.stderr).lower():
                 log("smoke test: binary runs (--help OK)")
             else:
