@@ -1,4 +1,4 @@
-# DPCM — FFmpeg Codec from `dpcm.js`
+# DPCM — Dynamic PCM
 
 **English** | [Bahasa Indonesia](README.md)
 
