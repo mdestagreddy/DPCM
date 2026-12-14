@@ -16,6 +16,12 @@ Modes:
     --revert    remove the port from the target tree
     --dry-run   print what would change, write nothing
 
+This script is pure-stdlib and platform-neutral (Windows/Linux/macOS).
+After patching on a Mac, build natively with e.g.:
+
+    python3 patch_ffmpeg.py --ffmpeg-dir ../ffmpeg
+    python3 build_ffmpeg.py --platform macos --arch arm64 --src-dir ../ffmpeg
+
 All edits are anchor-based and idempotent: re-running apply on an
 already-patched tree is a no-op. If any anchor is missing the script
 aborts before writing anything.

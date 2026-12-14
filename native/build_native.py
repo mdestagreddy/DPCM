@@ -3,7 +3,8 @@
 
 Targets:
   windows  host build (MinGW gcc/clang, or MSVC cl via vcvarsall)
-  linux    host build (gcc/cc/clang) -- also works on macOS
+  linux    host build (gcc/cc/clang)
+  macos    host build on macOS (cc/clang; run on a Mac)
   android  cross-compile with the Android NDK clang (arm64-v8a default)
 
 Examples:
@@ -219,13 +220,19 @@ def build_host(target_os, compiler_arg, build_type, out_dir, binary_name, dry):
                 chosen = ("gcc", cc)
 
     if not chosen or not chosen[1]:
-        log(f"error: no C compiler found for target '{target_os}'.")
-        if target_os == "windows":
-            log("Install MSYS2 MinGW64 (https://www.msys2.org) or Visual Studio")
-            log("with the 'Desktop development with C++' workload, then retry.")
+        if dry:
+            log("warning: no C compiler found on this host; showing the "
+                "command that would run (install gcc/clang to build)")
+            chosen = ("gcc", "cc")
         else:
-            log("Install gcc/clang (e.g. apt install build-essential).")
-        return 1
+            log(f"error: no C compiler found for target '{target_os}'.")
+            if target_os == "windows":
+                log("Install MSYS2 MinGW64 (https://www.msys2.org) or Visual Studio")
+                log("with the 'Desktop development with C++' workload, then retry.")
+            else:
+                log("Install gcc/clang (e.g. apt install build-essential; "
+                    "on macOS: xcode-select --install).")
+            return 1
 
     kind, path = chosen
     log(f"compiler: {path}")
@@ -286,7 +293,8 @@ def main(argv=None):
     ap = argparse.ArgumentParser(
         description="Build the standalone dpcm native tool "
                     "(Windows / Linux / Android).")
-    ap.add_argument("--target", choices=["auto", "windows", "linux", "android"],
+    ap.add_argument("--target",
+                    choices=["auto", "windows", "linux", "macos", "android"],
                     default="auto")
     ap.add_argument("--arch", default="arm64-v8a",
                     choices=sorted(ANDROID_TRIPLES),
@@ -311,7 +319,12 @@ def main(argv=None):
     host = platform.system().lower()
     target = args.target
     if target == "auto":
-        target = "windows" if host == "windows" else "linux"
+        if host == "windows":
+            target = "windows"
+        elif host == "darwin":
+            target = "macos"
+        else:
+            target = "linux"
 
     if target == "android":
         label = f"android-{args.arch}-api{args.api}"
@@ -319,6 +332,9 @@ def main(argv=None):
     elif target == "windows":
         label = f"windows-{platform.machine().lower() or 'x64'}"
         binary = "dpcm.exe"
+    elif target == "macos":
+        label = f"macos-{platform.machine().lower() or 'arm64'}"
+        binary = "dpcm"
     else:
         label = f"linux-{platform.machine().lower() or 'x86_64'}"
         binary = "dpcm"

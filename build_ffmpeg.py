@@ -4,6 +4,8 @@
 Targets:
   Windows : x64, x86, arm (armv7), arm64   (MinGW-w64; jalankan di MSYS2)
   Linux   : x64, x86, arm (armhf), arm64   (toolchain GNU; cross dari host apa pun)
+  macOS   : x64, arm64                     (native di Mac; cross butuh osxcross,
+                                            lihat --macos-prefix)
   Android : arm (32-bit), arm64 (64-bit)   (butuh Android NDK, lihat --ndk)
 
 Penting (perilaku ffmpeg/configure):
@@ -21,6 +23,7 @@ Contoh:
   python build_ffmpeg.py --platform linux   --arch arm64
   python build_ffmpeg.py --platform android --arch arm64 --ndk C:\\Android\\ndk\\27.0
   python build_ffmpeg.py --platform android --arch arm64 --dry-run
+  python build_ffmpeg.py --platform macos --arch arm64   (di Mac Apple Silicon)
 """
 
 import argparse
@@ -55,7 +58,24 @@ ARCH_CHOICES = ["x64", "x86", "arm", "arm64"]
 # Nama arsitektur yang dikenal configure FFmpeg (--arch).
 FFMPEG_ARCH = {"x64": "x86_64", "x86": "i686", "arm": "arm", "arm64": "aarch64"}
 
-TARGET_OS = {"windows": "mingw32", "linux": "linux", "android": "android"}
+TARGET_OS = {"windows": "mingw32", "linux": "linux", "android": "android",
+             "macos": "darwin"}
+
+# Alias nama --arch configure vs platform.machine() host (deteksi native).
+HOST_ARCH_ALIASES = {
+    "x64": {"x86_64", "amd64"},
+    "x86": {"i686", "i386", "x86"},
+    "arm": {"arm", "armv7l", "armhf"},
+    "arm64": {"aarch64", "arm64"},
+}
+
+# Prefix toolchain osxcross untuk cross-build ke macOS dari host lain
+# (mis. x86_64-apple-darwin21-clang di Linux). Default tanpa nomor versi
+# SDK; sesuaikan dengan --macos-prefix bila toolchain-mu berversi.
+MACOS_PREFIX = {
+    ("macos", "x64"): "x86_64-apple-darwin",
+    ("macos", "arm64"): "aarch64-apple-darwin",
+}
 
 # Prefix toolchain GNU (ditambah '-' saat diberikan ke --cross-prefix).
 GNU_PREFIX = {
@@ -78,6 +98,7 @@ ANDROID_TRIPLE = {
 VALID_COMBOS = {
     "windows": {"x64", "x86", "arm", "arm64"},
     "linux": {"x64", "x86", "arm", "arm64"},
+    "macos": {"x64", "arm64"},
     "android": {"arm", "arm64"},
 }
 
@@ -92,7 +113,7 @@ def host_ndk_tag():
 
 
 def get_configure_args(platform, arch, build_dir, ndk=None, api=21,
-                       full_libs=False, extra=None):
+                       full_libs=False, extra=None, macos_prefix=None):
     """Susun argumen configure untuk satu target."""
     args = [
         "--disable-doc",
@@ -126,13 +147,21 @@ def get_configure_args(platform, arch, build_dir, ndk=None, api=21,
         # ffplay butuh SDL2; NDK polos tidak menyediakannya.
         args.append("--disable-ffplay")
     else:
-        native = (platform == "linux"
-                  and FFMPEG_ARCH[arch] == host_platform.machine().lower())
+        host_arch = host_platform.machine().lower()
+        is_host_os = (
+            (platform == "linux" and sys.platform.startswith("linux"))
+            or (platform == "macos" and sys.platform == "darwin")
+            or (platform == "windows" and sys.platform.startswith("win")))
+        native = is_host_os and host_arch in HOST_ARCH_ALIASES.get(arch, set())
         if not native:
             args.append("--enable-cross-compile")
-            args.append(f"--cross-prefix={GNU_PREFIX[(platform, arch)]}-")
+            if platform == "macos":
+                prefix = macos_prefix or MACOS_PREFIX[(platform, arch)]
+            else:
+                prefix = GNU_PREFIX[(platform, arch)]
+            args.append(f"--cross-prefix={prefix}-")
         # ffplay butuh SDL2 (configure: ffplay_deps). Aktifkan hanya bila
-        # SDL2 tersedia realistis: Windows (MSYS2) atau Linux native.
+        # SDL2 tersedia realistis: Windows (MSYS2) atau build native.
         if platform == "windows" or native:
             args.append("--enable-ffplay")
             args.append("--enable-sdl2")
@@ -174,7 +203,8 @@ class Runner:
 
 def main():
     parser = argparse.ArgumentParser(description="Build FFmpeg with DPCM codec")
-    parser.add_argument("--platform", choices=["windows", "linux", "android"],
+    parser.add_argument("--platform",
+                        choices=["windows", "linux", "macos", "android"],
                         required=True, help="Target platform")
     parser.add_argument("--arch", choices=ARCH_CHOICES, required=True,
                         help="Target architecture (arm=32-bit, arm64=64-bit)")
@@ -189,6 +219,10 @@ def main():
                              "ANDROID_NDK_HOME)")
     parser.add_argument("--api", type=int, default=21,
                         help="Android API level (default: 21)")
+    parser.add_argument("--macos-prefix", default=None,
+                        help="Prefix toolchain osxcross untuk cross-build "
+                             "ke macOS, mis. x86_64-apple-darwin21 "
+                             "(macOS saja; default dari tabel bawaan)")
     parser.add_argument("--jobs", type=int, default=None,
                         help="Job paralel (default: jumlah CPU)")
     parser.add_argument("--full-libs", action="store_true",
@@ -204,7 +238,7 @@ def main():
 
     if args.arch not in VALID_COMBOS[args.platform]:
         parser.error(f"kombinasi tidak valid: {args.platform}/{args.arch} "
-                     f"(Android hanya arm/arm64)")
+                     f"(Android/macOS hanya arm/arm64 resp. x64/arm64)")
 
     src_dir = args.src_dir.resolve()
     configure_path = src_dir / "configure"
@@ -227,7 +261,8 @@ def main():
         conf_args = get_configure_args(
             args.platform, args.arch, build_dir,
             ndk=args.ndk, api=args.api,
-            full_libs=args.full_libs, extra=args.extra_configure)
+            full_libs=args.full_libs, extra=args.extra_configure,
+            macos_prefix=args.macos_prefix)
     except (KeyError, ValueError) as exc:
         parser.error(str(exc))
 
