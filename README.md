@@ -27,7 +27,7 @@ Termasuk binary `ffmpeg`, `ffprobe`, dan `ffplay` build penuh
 | `ffmpeg/` | Source FFmpeg (master) + port codec DPCM |
 | `dist/` | `ffmpeg.exe`, `ffprobe.exe`, `ffplay.exe`, `dpcm.exe` (native) + semua DLL runtime |
 | `native/` | Porting C standalone: library + CLI `dpcm` (`dpcm_enc/dec`, `dpcm_file`, `dpcm_meta`, WAV IO, `Makefile`, `verify_native.py`) |
-| `tests/` | Harness verifikasi interop vs referensi JS (`verify.py`, `verify_meta.py`, `test_full_codecs.py`, `ref/`) |
+| `tests/` | Harness verifikasi interop vs referensi JS (`verify.py`, `verify_meta.py`, `ref/`) |
 
 File port di tree FFmpeg:
 
@@ -192,7 +192,6 @@ python tests/verify.py          # 62 kasus: decode JS->ffmpeg float-exact,
 python tests/verify_meta.py     # metadata: encode -metadata & SYLT byte-identical,
                                 # stream-copy chapters+cover byte-identical,
                                 # encode ke pipe (header LIVE) terdecode JS dengan benar
-python tests/test_full_codecs.py  # smoke test codec eksternal (x264 s.d. FLAC)
 python native/verify_native.py    # tool native: encode byte-identical & decode exact vs JS
 ```
 

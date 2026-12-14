@@ -120,7 +120,6 @@ Tidak ada langkah commit/push ke upstream dalam alur ini, kapan pun.
 ```bash
 python tests/verify.py            # 62 kasus interop vs referensi JS
 python tests/verify_meta.py       # metadata, stream-copy, pipe
-python tests/test_full_codecs.py  # smoke test codec eksternal build penuh
 python native/verify_native.py    # tool native: 14 encode byte-identical (termasuk tag) + 6 decode exact + metadata
 node tests/gen_ref.js             # regenerate referensi di tests/ref/ (hanya jika JS berubah)
 node tests/gen_meta_ref.js        # regenerate referensi metadata
