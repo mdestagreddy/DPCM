@@ -79,7 +79,7 @@ interface Telemetry {
 }
 
 export interface PlayerHandle {
-  load(path: string): Promise<void>;
+  load(path: string, autoPlay?: boolean): Promise<void>;
 }
 
 const FORMAT_NAMES = ["auto", "uint8", "int16", "int24", "int32", "float32", "adpcm4", "adpcm3", "mdct"];
@@ -165,7 +165,12 @@ export function mountPlayer(page: HTMLElement): PlayerHandle {
   let activeLyric = -1;
   let isScrubbing = false;
 
+  // Shared external AudioContext: lets the "Play Audio" chooser action
+  // resume() synchronously inside the click gesture (before the async file
+  // read + deep inspect in load()), which autoplay policies require.
+  const sharedCtx: AudioContext = new AudioContext();
   const player = new G.DPCMPlayer({
+    audioContext: sharedCtx,
     suppressNoise: true,
     volume: 1.0,
     maxDurationSec: 7200,
@@ -555,7 +560,12 @@ export function mountPlayer(page: HTMLElement): PlayerHandle {
       `${baseName(currentPath)} · ${report?.header.baseSampleRate ?? "?"} Hz · ${fmtDurationLong(dur)} · ` +
       `${report?.header.sampleFormat ?? "?"} · ${report?.stream.audioFrames ?? "?"} frames` +
       (report && !report.valid ? ` · ⚠ ${report.error ?? "recoverable errors"}` : "");
-    setStatus(`DPCMPlayer loaded ${baseName(currentPath)} — press Play.`, "ok");
+    setStatus(
+      player.isPlaying
+        ? `▶ Playing ${baseName(currentPath)} (DPCMPlayer)`
+        : `DPCMPlayer loaded ${baseName(currentPath)} — press Play.`,
+      "ok",
+    );
     if (currentBytes) computePeaks(currentBytes);
   };
   player.onTimeUpdate = (t: Telemetry) => {
@@ -591,7 +601,12 @@ export function mountPlayer(page: HTMLElement): PlayerHandle {
     setStatus(`DPCMPlayer: ${msg}`, "error");
   };
 
-  async function load(path: string): Promise<void> {
+  async function load(path: string, autoPlay = false): Promise<void> {
+    // Synchronous resume while still inside the user's click activation —
+    // must run before any await below (file read + deep inspect take time).
+    if (autoPlay && sharedCtx.state !== "running") {
+      void sharedCtx.resume();
+    }
     currentPath = path;
     inputRow.setPath(path);
     infoLine.textContent = `Loading ${baseName(path)}… (DPCMPlayer: tags + deep inspect + worklet decode)`;
@@ -605,7 +620,11 @@ export function mountPlayer(page: HTMLElement): PlayerHandle {
       currentBytes = bytes;
       // let the status line paint before the synchronous deep inspect in load()
       await new Promise((r) => setTimeout(r, 30));
-      await player.load(bytes, false);
+      await player.load(bytes, autoPlay);
+      if (autoPlay && sharedCtx.state !== "running") {
+        // Autoplay was blocked despite the gesture (rare) — tell the user.
+        setStatus("Autoplay diblokir WebView — tekan tombol Play.", "error");
+      }
     } catch (e) {
       infoLine.textContent = `⚠ ${errText(e)}`;
       setStatus(`Player load failed: ${errText(e)}`, "error");

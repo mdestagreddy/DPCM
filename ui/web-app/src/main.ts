@@ -56,7 +56,8 @@ const openChooser = createOpenFileChooser({
   },
   play: (p) => {
     switchTab("player");
-    void player.load(p);
+    // autoPlay: resume happens synchronously in this click's call stack
+    void player.load(p, true);
   },
   inspect: (p) => {
     switchTab("inspector");
