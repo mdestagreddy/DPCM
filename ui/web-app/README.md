@@ -94,6 +94,22 @@ npm run tauri dev          # dev window (Vite on :1420 + cargo)
 npm run tauri build        # release installers for this OS
 ```
 
+> **First build is heavy — expect a long, resource-intensive compile.**
+> The initial `tauri dev`/`tauri build` (and the first `cargo test`) compile
+> the full Tauri/wry/WebView2 dependency tree (300+ crates) from scratch:
+> plan on **several minutes at 100% CPU on all cores** and **several GB of
+> RAM**, peaking during the final link — the release profile in
+> `src-tauri/Cargo.toml` uses `lto = true` + `codegen-units = 1`, which
+> trades slower, heavier links for a smaller/faster binary. On low-RAM
+> machines this can cause swapping or an OOM-killed link: close other heavy
+> applications first, keep a few GB of free disk for the cargo cache (see
+> below), or cap parallelism (lower peak RAM, longer wall-clock) with
+> `CARGO_BUILD_JOBS=4 npm run tauri -- build`. Every additional target triple
+> (`build_web_app.py --targets all`) compiles the dependency tree again for
+> that triple, so budget proportionally more time for a full multi-arch run.
+> Afterwards, incremental builds reuse the cache and typically take seconds
+> to ~2 minutes.
+
 > **Where build artifacts live:** `.cargo/config.toml` redirects cargo's
 > `target-dir` to `../../.cache/dpcm-web/target` (in the monorepo:
 > `<DPCM>/.cache/dpcm-web/target` — outside this app folder). Cargo's target
