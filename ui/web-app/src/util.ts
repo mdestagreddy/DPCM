@@ -39,8 +39,12 @@ export function fmtTime(sec: number): string {
 
 export function fmtDurationLong(sec: number): string {
   if (!Number.isFinite(sec) || sec <= 0) return "0:00.000";
-  const mins = Math.floor(sec / 60);
-  const secs = (sec % 60).toFixed(3).padStart(6, "0");
+  // Round the TOTAL to milliseconds first, then split into mins/secs.
+  // Rounding only the seconds remainder turns 59.9999… into "60.000",
+  // producing broken labels like "1:60.000" for an exact 2-minute duration.
+  const totalMs = Math.round(sec * 1000);
+  const mins = Math.floor(totalMs / 60000);
+  const secs = ((totalMs % 60000) / 1000).toFixed(3).padStart(6, "0");
   return `${mins}:${secs}`;
 }
 

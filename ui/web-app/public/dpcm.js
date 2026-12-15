@@ -8695,8 +8695,11 @@ class DPCMInspector {
 
   formatSummary(dpcmInput, deepScan = true) {
     const info = this.inspect(dpcmInput, deepScan);
-    const mins = Math.floor(info.stream.durationSec / 60);
-    const secs = (info.stream.durationSec % 60).toFixed(3).padStart(6, '0');
+    // Round the TOTAL duration to milliseconds first, then split — rounding
+    // only the seconds remainder yields "60.000" (e.g. "1:60.000").
+    const totalMs = Math.round(info.stream.durationSec * 1000);
+    const mins = Math.floor(totalMs / 60000);
+    const secs = ((totalMs % 60000) / 1000).toFixed(3).padStart(6, '0');
     const bd = info.bitDepthDistributionPct;
     const fmtLabel = info.header.sampleFormat === 'mdct'
       ? `Pure MDCT (Dynamic Sample Rate, Dynamic SFB Quantizer, & Bit Reservoir)`

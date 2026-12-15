@@ -15,6 +15,15 @@ use std::sync::atomic::{AtomicBool, Ordering};
 pub const CANCELLED: &str = "cancelled";
 const MAX_INPUT_SAMPLES: i32 = 16640;
 
+/// Serialize core object creation. The vendored core lazily builds its sinc
+/// table behind an unsynchronized `sinc_once` flag (`dynpcm_common.c:729`):
+/// two threads creating their first encoder/decoder concurrently can read a
+/// half-built (or null) table — observed as intermittent
+/// "encoder init failed" under parallel tests. Holding this lock across
+/// creation calls only (never across encode/decode work) closes the race
+/// after warm-up and costs nothing measurably.
+static CORE_CREATE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 type ProgressFn<'a> = &'a dyn Fn(ProgressEvent);
 
 // ---------------- RAII guards ----------------
@@ -876,7 +885,10 @@ pub fn encode_file(
         cfg.encoder_tag = cs.as_ptr();
     }
 
-    let enc = EncGuard(unsafe { dpcm_encoder_create(&cfg) });
+    let enc = EncGuard(unsafe {
+        let _create_guard = CORE_CREATE_LOCK.lock().unwrap();
+        dpcm_encoder_create(&cfg)
+    });
     if enc.0.is_null() {
         return Err("encoder init failed (bad config?)".into());
     }
@@ -1032,7 +1044,10 @@ pub fn decode_file(
         dec_cfg.suppress_noise = v as i32;
     }
 
-    let reader = ReaderGuard(unsafe { dpcm_file_reader_open(fin.0, &dec_cfg) });
+    let reader = ReaderGuard(unsafe {
+        let _create_guard = CORE_CREATE_LOCK.lock().unwrap();
+        dpcm_file_reader_open(fin.0, &dec_cfg)
+    });
     if reader.0.is_null() {
         return Err(format!("cannot parse .dpcm: {}", input.display()));
     }
@@ -1380,7 +1395,10 @@ pub fn get_metadata(path: &Path) -> Result<GetMetadataResult, String> {
         return Err(format!("cannot open {}", path.display()));
     }
     let fin = CFileGuard(fin_raw);
-    let reader = ReaderGuard(unsafe { dpcm_file_reader_open(fin.0, std::ptr::null()) });
+    let reader = ReaderGuard(unsafe {
+        let _create_guard = CORE_CREATE_LOCK.lock().unwrap();
+        dpcm_file_reader_open(fin.0, std::ptr::null())
+    });
     if reader.0.is_null() {
         return Err(format!("cannot parse .dpcm: {}", path.display()));
     }
@@ -2019,7 +2037,11 @@ pub fn inspect_file(path: &Path, deep_scan: bool) -> Result<InspectorReport, Str
 
 /// Mirror of JS `DPCMInspector.formatSummary()`.
 pub fn format_summary(r: &InspectorReport) -> String {
-    let secs = r.stream.duration_sec % 60.0;
+    // Round the TOTAL duration to milliseconds first, then split — rounding
+    // only the seconds remainder yields "60.000" (e.g. "1:60.000").
+    let total_ms = (r.stream.duration_sec * 1000.0).round() as i64;
+    let mins = total_ms / 60000;
+    let secs = (total_ms % 60000) as f64 / 1000.0;
     let bd = &r.bit_depth_distribution_pct;
     let fmt_label = if r.header.sample_format == "mdct" {
         "Pure MDCT (Dynamic Sample Rate, Dynamic SFB Quantizer, & Bit Reservoir)".to_string()
@@ -2078,8 +2100,8 @@ pub fn format_summary(r: &InspectorReport) -> String {
         ),
         format!("Stream Mode     : {}", mode_part),
         format!(
-            "Duration        : {}:{:05.3} ({:.3}s | {} out samples | overlap={} | delta={})",
-            (r.stream.duration_sec / 60.0).floor() as i64,
+            "Duration        : {}:{:06.3} ({:.3}s | {} out samples | overlap={} | delta={})",
+            mins,
             secs,
             r.stream.duration_sec,
             r.stream.total_output_samples,
@@ -2405,6 +2427,24 @@ mod tests {
         let wav2 = dir.join("back.wav");
         decode_file("t-mdct-dec", &dpcm, &wav2, &DecodeOptions::default(), &cancel, &no_progress())
             .expect("mdct decode");
+    }
+
+    #[test]
+    fn format_summary_no_60_seconds_carry() {
+        let mut r = InspectorReport::default();
+        r.header.sample_format = "int16".into();
+        r.header.bit_depth = serde_json::json!(16);
+        // Just under 2:00 — must round UP to 2:00.000, never "1:60.000".
+        r.stream.duration_sec = 119.9999999;
+        let s = format_summary(&r);
+        assert!(s.contains("Duration        : 2:00.000"), "{s}");
+        assert!(!s.contains(":60."), "{s}");
+        r.stream.duration_sec = 59.9999;
+        let s = format_summary(&r);
+        assert!(s.contains("Duration        : 1:00.000"), "{s}");
+        r.stream.duration_sec = 125.5;
+        let s = format_summary(&r);
+        assert!(s.contains("Duration        : 2:05.500"), "{s}");
     }
 
     #[test]
