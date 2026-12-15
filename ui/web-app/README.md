@@ -105,6 +105,37 @@ npm run tauri build        # release installers for this OS
 > any time with `npm run clean` (artifacts only) or `npm run clean:all`
 > (also `node_modules/`).
 
+### Multi-arch builds (`build_web_app.py`)
+
+`build_web_app.py` builds release binaries **and installers** for every
+architecture of the host OS, installing missing Rust targets automatically
+and collecting finished installers into `dist-installers/<os>-<arch>/`:
+
+```bash
+python build_web_app.py                    # host arch only (default)
+python build_web_app.py --targets all      # all arches for this OS
+python build_web_app.py --targets windows-x86,windows-arm64
+python build_web_app.py --list-targets     # dry plan, builds nothing
+python build_web_app.py --dry-run          # print commands only
+python build_web_app.py --bundles nsis     # override bundle types
+python build_web_app.py --clean            # npm run clean first
+```
+
+| Host OS | Targets | Bundles |
+| --- | --- | --- |
+| Windows | `windows-x64`, `windows-x86`, `windows-arm64` | NSIS `*-setup.exe`, MSI |
+| Linux | `linux-x64`, `linux-arm64` | `.deb`, `.AppImage` |
+| macOS | `macos-x64`, `macos-arm64`, `macos-universal` | `.dmg` |
+
+Installers can only be bundled on their own OS, so other-OS targets are
+skipped with a note (use CI for those). Cross-arch within an OS needs the
+matching linker (VS Build Tools x86/ARM64 components for MSVC triples;
+MinGW cross gcc for GNU triples — auto-detected from your rustc host ABI;
+`gcc-aarch64-linux-gnu` + ARM64 sysroot libs for Linux ARM64 — a native
+ARM64 host is strongly recommended there). The GitHub Actions matrix
+(`.github/workflows/build.yml`) mirrors this table; cross-arch entries are
+marked `experimental` (continue-on-error) until proven green.
+
 Windows (from this machine's MSYS2 setup, where the default Rust host is
 `x86_64-pc-windows-gnu` — note: for `--no-bundle` runs, copy
 `WebView2Loader.dll` from the `webview2-com-sys` build output
@@ -132,12 +163,13 @@ npm run sync-native        # copies native/*.c|h (core only) → src-tauri/nativ
 
 ## CI (GitHub Actions)
 
-`.github/workflows/build.yml` builds all three platforms. In the DPCM monorepo
-copy it to `<repo-root>/.github/workflows/` (it already targets
-`projectPath: ui/web-app`); when `ui/web-app/` is pushed as its own repository,
-drop the copied workflow in its `.github/workflows/` unchanged. Each run
-uploads `dpcm-studio-{windows-latest,ubuntu-22.04,macos-latest}` artifacts
-containing the `.exe`/`.msi`, `.deb`/`.AppImage` and `.dmg` installers.
+`.github/workflows/build.yml` builds all three platforms × architectures
+(Windows x64/x86/ARM64, Linux x64/ARM64, macOS x64/ARM64/universal; cross-arch
+entries are `experimental`). In the DPCM monorepo copy it to
+`<repo-root>/.github/workflows/` (it already targets `projectPath: ui/web-app`);
+when `ui/web-app/` is pushed as its own repository, drop the copied workflow
+in its `.github/workflows/` unchanged. Each run uploads
+`dpcm-studio-<os>-<arch>` artifacts containing the installers.
 
 ## Notes on behaviour
 

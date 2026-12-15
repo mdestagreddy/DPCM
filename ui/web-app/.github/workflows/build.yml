@@ -1,7 +1,9 @@
-# Build installers for DPCM Studio on all desktop platforms:
-#   Windows  -> .msi + *-setup.exe (NSIS)
-#   Linux    -> .deb + .AppImage
-#   macOS    -> .dmg
+# Build installers for DPCM Studio on all desktop platforms/architectures:
+#   Windows  -> .msi + *-setup.exe (NSIS)   x64 / x86 / ARM64
+#   Linux    -> .deb + .AppImage            x64 / ARM64
+#   macOS    -> .dmg                        x64 / ARM64 / universal
+# Cross-arch entries are marked experimental (continue-on-error) until they
+# have a proven green run; native-arch entries are required.
 #
 # This workflow lives in ui/web-app/.github — Tauri builds the project in
 # the repository root of the checkout. If ui/web-app is built as part of
@@ -19,19 +21,55 @@ on:
 
 jobs:
   build:
+    continue-on-error: ${{ matrix.experimental || false }}
     strategy:
       fail-fast: false
       matrix:
         include:
           - os: windows-latest
+            arch: x64
+            target: x86_64-pc-windows-msvc
+            rust_targets: x86_64-pc-windows-msvc
             bundles: "msi,nsis"
-            artifact: "*-setup.exe,*.msi"
+          - os: windows-latest
+            arch: x86
+            target: i686-pc-windows-msvc
+            rust_targets: i686-pc-windows-msvc
+            bundles: "nsis"
+            experimental: true
+          - os: windows-latest
+            arch: arm64
+            target: aarch64-pc-windows-msvc
+            rust_targets: aarch64-pc-windows-msvc
+            bundles: "msi,nsis"
+            experimental: true
           - os: ubuntu-22.04
+            arch: x64
+            target: x86_64-unknown-linux-gnu
+            rust_targets: x86_64-unknown-linux-gnu
             bundles: "deb,appimage"
-            artifact: "*.deb,*.AppImage"
+          - os: ubuntu-22.04
+            arch: arm64
+            target: aarch64-unknown-linux-gnu
+            rust_targets: aarch64-unknown-linux-gnu
+            bundles: "deb"
+            cross: true
+            experimental: true
           - os: macos-latest
+            arch: arm64
+            target: aarch64-apple-darwin
+            rust_targets: aarch64-apple-darwin
             bundles: "dmg"
-            artifact: "*.dmg"
+          - os: macos-latest
+            arch: x64
+            target: x86_64-apple-darwin
+            rust_targets: x86_64-apple-darwin
+            bundles: "dmg"
+          - os: macos-latest
+            arch: universal
+            target: universal-apple-darwin
+            rust_targets: x86_64-apple-darwin,aarch64-apple-darwin
+            bundles: "dmg"
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -43,13 +81,28 @@ jobs:
 
       - name: Setup Rust
         uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.rust_targets }}
 
       - name: Linux dependencies
-        if: matrix.os == 'ubuntu-22.04'
+        if: matrix.os == 'ubuntu-22.04' && !matrix.cross
         run: |
           sudo apt-get update
           sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev \
             libayatana-appindicator3-dev librsvg2-dev patchelf
+
+      - name: Linux ARM64 cross toolchain
+        if: matrix.cross
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y gcc-aarch64-linux-gnu pkg-config-arm-linux-gnueabihf
+          sudo dpkg --add-architecture arm64
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev:arm64 libgtk-3-dev:arm64 \
+            libayatana-appindicator3-dev:arm64 librsvg2-dev:arm64
+        env:
+          CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER: aarch64-linux-gnu-gcc
+          PKG_CONFIG_ALLOW_CROSS: "1"
 
       - name: Install frontend dependencies
         working-directory: ui/web-app
@@ -61,7 +114,7 @@ jobs:
         with:
           projectPath: ui/web-app
           tauriScript: npx tauri
-          args: --bundles ${{ matrix.bundles }}
+          args: --target ${{ matrix.target }} --bundles ${{ matrix.bundles }}
 
       # .cargo/config.toml redirects target-dir to ../../.cache/dpcm-web/target
       # (relative to ui/web-app), keeping multi-GB build artifacts out of the
@@ -69,7 +122,7 @@ jobs:
       - name: Upload installers
         uses: actions/upload-artifact@v4
         with:
-          name: dpcm-studio-${{ matrix.os }}
+          name: dpcm-studio-${{ matrix.os }}-${{ matrix.arch }}
           path: |
             .cache/dpcm-web/target/release/bundle/**/*.exe
             .cache/dpcm-web/target/release/bundle/**/*.msi
