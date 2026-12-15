@@ -41,6 +41,15 @@
       "icons/icon.ico"
     ],
     "category": "Music",
+    "fileAssociations": [
+      {
+        "ext": ["dpcm"],
+        "name": "DPCM Audio",
+        "description": "Dynamic PCM audio file (.dpcm)",
+        "role": "Editor",
+        "mimeType": "audio/x-dpcm"
+      }
+    ],
     "copyright": "Copyright © DPCM contributors",
     "shortDescription": "Dynamic PCM (.dpcm) encoder, decoder, player, inspector and metadata tagger",
     "longDescription": "Desktop application for the Dynamic PCM codec: 8 modes (auto, uint8, int16, int24, int32, float32, adpcm3, adpcm4, mdct), byte-compatible with dpcm.js. Create and play .dpcm files, inspect streams frame-by-frame and edit ID3v2.4-style metadata, chapters, cover art and synced lyrics without re-encoding.",

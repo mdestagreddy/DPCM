@@ -58,6 +58,15 @@ Extras beyond the JS API surface: drag & drop files anywhere (`.wav` → Encode,
 `.dpcm` → Player), live encode/decode progress with cancel, one-click
 Encode → Inspect and Decode → Player hand-offs.
 
+**File association:** the installers register `.dpcm` with the app
+(`bundle.fileAssociations` in `tauri.conf.json` — ProgID “DPCM Audio” on
+Windows, `MimeType=audio/x-dpcm` in the Linux `.desktop` entry, document type
+on macOS). Double-clicking a `.dpcm` file opens/leaves DPCM Studio running and
+shows a chooser — **Decode | Play Audio | Inspect | Edit Metadata** — routed
+in the running instance even when the app was already open
+(`tauri-plugin-single-instance` argv forwarding on Windows/Linux, `Opened`
+run event on macOS; cold start passes the path via argv/`take_pending_open_file`).
+
 ### Inherited core limitations (same as native/ + FFmpeg port)
 
 - COMM/USLT/SYLT frames are written with language `eng` and empty description

@@ -127,6 +127,17 @@ export async function onProgress(cb: (ev: ProgressEvent) => void): Promise<Unlis
   return listen<ProgressEvent>("dpcm://progress", (e) => cb(e.payload));
 }
 
+/** File opened via the OS .dpcm association at cold start (consumed once). */
+export function takePendingOpenFile(): Promise<string | null> {
+  return invoke("take_pending_open_file");
+}
+
+/** File opened via the OS association while the app was already running
+ * (forwarded by the single-instance plugin / macOS Opened event). */
+export async function onOpenFile(cb: (path: string) => void): Promise<UnlistenFn> {
+  return listen<string>("dpcm://open-file", (e) => cb(e.payload));
+}
+
 export async function onFileDrop(cb: (paths: string[]) => void): Promise<UnlistenFn> {
   const { getCurrentWebview } = await import("@tauri-apps/api/webview");
   return getCurrentWebview().onDragDropEvent((e) => {

@@ -3,8 +3,9 @@ import { mountDecode } from "./decode";
 import { mountEncode } from "./encode";
 import { mountInspector } from "./inspector";
 import { mountMetadata } from "./metadata";
+import { createOpenFileChooser } from "./open-file";
 import { mountPlayer } from "./player";
-import { onFileDrop, errText } from "./tauri";
+import { onFileDrop, onOpenFile, takePendingOpenFile, errText } from "./tauri";
 import { baseName, setStatus } from "./util";
 
 type TabName = "encode" | "decode" | "player" | "inspector" | "metadata";
@@ -44,6 +45,34 @@ function switchTab(name: TabName): void {
 document.querySelectorAll<HTMLButtonElement>("#tabs button").forEach((b) => {
   b.addEventListener("click", () => switchTab(b.dataset.tab as TabName));
 });
+
+// OS file association: double-clicked .dpcm (cold start via argv, or a
+// second launch forwarded by the single-instance plugin / macOS Opened
+// event) asks what to do with the file.
+const openChooser = createOpenFileChooser({
+  decode: (p) => {
+    switchTab("decode");
+    void decode.setInputDpcm(p);
+  },
+  play: (p) => {
+    switchTab("player");
+    void player.load(p);
+  },
+  inspect: (p) => {
+    switchTab("inspector");
+    void inspector.setFile(p);
+  },
+  metadata: (p) => {
+    switchTab("metadata");
+    void metadata.setFile(p);
+  },
+});
+void takePendingOpenFile()
+  .then((p) => {
+    if (p) openChooser.show(p);
+  })
+  .catch(() => undefined);
+void onOpenFile((p) => openChooser.show(p)).catch(() => undefined);
 
 // Drag & drop: .wav → Encode input, .dpcm → Player (also seeds other tabs).
 void onFileDrop((paths) => {

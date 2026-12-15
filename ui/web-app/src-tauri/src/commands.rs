@@ -198,6 +198,32 @@ pub fn read_text_file(path: String) -> Result<String, String> {
     std::fs::read_to_string(&path).map_err(|e| format!("cannot read {}: {}", path, e))
 }
 
+/// Path handed to the app by the OS file association (double-clicked
+/// `.dpcm`): consumed once by the frontend chooser via
+/// `take_pending_open_file`, or pushed live via the `dpcm://open-file`
+/// event when a second instance forwards its argv (single-instance).
+pub struct OpenFileState(pub Arc<Mutex<Option<String>>>);
+
+impl OpenFileState {
+    pub fn queue(&self, path: String) {
+        *self.0.lock().unwrap() = Some(path);
+    }
+}
+
+/// First existing `.dpcm` argument (skips argv[0] and unrelated flags).
+pub fn find_dpcm_arg(args: impl IntoIterator<Item = String>) -> Option<String> {
+    args.into_iter().skip(1).find(|a| {
+        a.to_lowercase().ends_with(".dpcm") && std::path::Path::new(a).exists()
+    })
+}
+
+#[tauri::command]
+pub fn take_pending_open_file(
+    state: tauri::State<'_, OpenFileState>,
+) -> Option<String> {
+    state.0.lock().unwrap().take()
+}
+
 /// Write a text file (LRC export).
 #[tauri::command]
 pub fn write_text_file(path: String, text: String) -> Result<(), String> {
