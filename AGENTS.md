@@ -9,7 +9,10 @@ features not found in popular codecs.
 This repo ports that codec from `javascript/dpcm.js`
 (9,642 lines: encoder, decoder, MDCT + psychoacoustics, range coder,
 metadata) to **FFmpeg** as a native codec/format inside the FFmpeg master
-checkout in `ffmpeg/`, plus a standalone C port (no FFmpeg) in `native/`.
+checkout in `ffmpeg/`, plus a standalone C port (no FFmpeg) in `native/`
+and a Tauri desktop app in `ui/web-app/` ("DPCM Studio") whose Rust backend
+FFI-links the native core (the Player tab additionally runs the original
+JS `DPCMPlayer`/`DPCMInspector` classes in the WebView).
 
 The main goal is **byte compatibility** with the JS implementation: `.dpcm`
 files from JS play in ffmpeg and vice versa; ffmpeg encodes are identical
@@ -33,6 +36,8 @@ port, not upstream FFmpeg (see "Updating FFmpeg upstream").
 | `ffmpeg/libavcodec/codec_id.h`, `codec_desc.c`, `allcodecs.c`; `libavformat/allformats.c`; `configure`; `Makefile` ×2 | Codec/format registration |
 | `dist/` | `ffmpeg.exe`/`ffprobe.exe`/`ffplay.exe`/`dpcm.exe` (native) + all runtime DLLs (66 files) |
 | `native/` | Standalone C port: `dpcm_enc.c`, `dpcm_dec.c`, `dpcm_file.c`, `dpcm_meta.c`, `wav.c`, `player.c`, `main.c` (CLI), `dynpcm_mdct.c`, `dynpcm_common.c`, `dpcm.h`, `Makefile`, `verify_native.py`, `build_native.py`, `README.md` |
+| `ui/web-app/` | Tauri desktop app "DPCM Studio": Vite/TS frontend (`src/`, tabs mirroring the JS classes) + Rust backend (`src-tauri/src/`: `ffi.rs`/`core.rs`/`commands.rs`) statically linking the native C core via `cc`; `public/dpcm.js` is a vendored copy of the JS original for the Player tab; `build_web_app.py` builds installers per OS/arch |
+| `.cache/dpcm-web/` | Cargo `target-dir` for `ui/web-app` (redirected outside the app folder by `ui/web-app/.cargo/config.toml` — generated, deletable via `npm run clean` in `ui/web-app/`) |
 | `tests/` | Verification harness + reference vectors (`ref/`, generated — never edit by hand, regenerate from JS) |
 
 Filenames are deliberately `dynpcm*` because `libavcodec/dpcm.c` already
@@ -51,8 +56,12 @@ DSP core (`dynpcm_mdct.c`, `dynpcm_common.c`) is copied from the FFmpeg
 port with `libavutil` dependencies replaced by shims in `dpcm.h`
 (threading is a small custom abstraction: pthread on MinGW/POSIX,
 Win32 threads on MSVC).
-`DPCMPlayer`, `DPCMInspector`, `DPCMLrcHelper` are **not** ported (browser
-UI; their counterparts are ffplay/ffprobe and the metadata mapping).
+`DPCMPlayer`, `DPCMInspector`, `DPCMLrcHelper` are **not** ported to C
+(browser UI; their ffmpeg counterparts are ffplay/ffprobe and the metadata
+mapping) — but the Tauri app's Player tab runs the original JS classes
+directly (AudioWorklet decode + the player's own deep inspect), while its
+Inspector/Metadata tabs use Rust mirrors of `DPCMInspector.inspect()` /
+`DPCMMetadata` patch semantics on top of the native core.
 
 ## Build
 
@@ -100,6 +109,30 @@ correctly), or `python native/build_native.py` for Windows/Linux/Android
 There is no AVTX path in native — always scalar bit-exact — and its default
 encoder tag is `DPCM v1.1`, same as the FFmpeg port.
 
+Tauri app (`ui/web-app/`): needs Node 18+ and Rust (optional MSYS2 MinGW for
+the `windows-gnu` host + windres manifest embedding, see invariant 15).
+
+```bash
+cd ui/web-app
+npm install
+npm run tauri dev                      # dev window (Vite :1420)
+npm run tauri -- build --bundles nsis,msi
+python build_web_app.py --targets all  # Win x64/x86/ARM64, Linux x64/ARM64,
+                                       # macOS x64/ARM64/universal (host OS only;
+                                       # artifacts → dist-installers/<os>-<arch>/)
+npm run clean                          # wipe cargo cache + dist (reclaim GBs)
+```
+
+The **first build is heavy**: it compiles the whole Tauri/wry dependency
+tree (300+ crates, several minutes at full CPU and several GB RAM, peaking
+at the LTO link — `profile.release` sets `lto = true`, `codegen-units = 1`).
+Cap parallelism with `CARGO_BUILD_JOBS=4` on low-RAM machines. Cargo
+artifacts go to `<repo>/.cache/dpcm-web/target`, **not** `src-tauri/target`
+(redirect in `.cargo/config.toml`); bundle outputs land under
+`<cache>/<triple>/release/bundle/`. Installer CI matrix lives in
+`ui/web-app/.github/workflows/build.yml` (copy to the repo-root
+`.github/workflows/` when building from the monorepo root).
+
 ## Updating FFmpeg upstream
 
 **Never commit or push to the FFmpeg upstream remote** (`origin` =
@@ -129,6 +162,10 @@ There is no commit/push-to-upstream step in this flow, ever.
 python tests/verify.py            # 62 JS-interop cases
 python tests/verify_meta.py       # metadata, stream copy, pipe
 python native/verify_native.py    # native tool: 14 encodes byte-identical (incl. tag) + 6 exact decodes + metadata
+cargo test --manifest-path ui/web-app/src-tauri/Cargo.toml
+                                  # Tauri backend: 6 tests (roundtrip + metadata patch,
+                                  # byte-compare vs native CLI when native/dpcm.exe present,
+                                  # MDCT smoke, cancel, format_summary carry, argv parsing)
 node tests/gen_ref.js             # regenerate tests/ref/ (only when JS changed)
 node tests/gen_meta_ref.js        # regenerate metadata references
 ```
@@ -200,6 +237,49 @@ JS semantics that must be replicated exactly in C:
     the boundary frame. A bug once fixed in both trees: the SYLT text
     buffer must be initialized to `'\0'` before the first `av_strlcat`
     (reused heap can contain garbage).
+14. **Tauri app (`ui/web-app/`)**: the Rust backend FFI-links the native C
+    core — `src-tauri/build.rs` compiles `dpcm_enc.c`, `dpcm_dec.c`,
+    `dpcm_file.c`, `dpcm_meta.c`, `dynpcm_common.c`, `dynpcm_mdct.c`,
+    `wav.c` from `../../../native` when present (monorepo source of truth),
+    else the vendored `src-tauri/native-core/` copy (sync:
+    `npm run sync-native`; the JS copy syncs via `npm run sync-js` →
+    `public/dpcm.js`). Encode/decode go through the exact `native/main.c`
+    code paths, so output stays byte-compatible; the Rust inspector mirrors
+    `DPCMInspector.inspect()` and metadata patching mirrors
+    `DPCMMetadata.write/update/remove` — including the quirk that `write()`
+    does **not** touch the INFO `hasMetadata` flag (only `totalFrames`).
+    Strings/pictures handed to C must be allocated with `libc::malloc`
+    (CRT), never `CString::into_raw` — Rust's Windows allocator is
+    HeapAlloc and CRT `free()` on those pointers corrupts the heap.
+    The `.dpcm` file association (`bundle.fileAssociations`) plus
+    single-instance argv forwarding drives the open-file chooser
+    (Decode/Play/Inspect/Edit Metadata); Play Audio resumes the shared
+    AudioContext synchronously inside the click handler so autoplay works.
+15. **Tauri `build.rs` requirements**: `tauri_build::build()` **must** be
+    called — it embeds capabilities/plugin ACL manifests used by
+    `generate_context!`. Without it, ACLs are empty and every plugin command
+    (dialog open/save, …) fails at runtime with "not allowed by ACL" while
+    app commands keep working (Browse buttons silently dead — this actually
+    shipped once). For `windows-gnu` targets only, `build.rs` also embeds a
+    Common-Controls v6 manifest via windres — without it the exe dies in the
+    loader (`STATUS_ENTRYPOINT_NOT_FOUND`, `comctl32!TaskDialogIndirect`
+    missing from the v5 stub); MSVC targets get link.exe's default manifest
+    and must not get a second one. Cargo `target-dir` is deliberately
+    redirected out of the app folder (`ui/web-app/.cargo/config.toml` →
+    `<repo>/.cache/dpcm-web/target`) — do not move it back to
+    `src-tauri/target` (multi-GB, never pruned).
+16. **Player JS vendoring, core first-use race, duration rounding**:
+    `public/dpcm.js` must stay a classic, unminified `<script>` —
+    `DPCMPlayer` builds its AudioWorklet blob from `Class.toString()`, which
+    bundler minification breaks (the worklet never posts `ready`). The
+    native core builds its sinc table lazily behind an unsynchronized
+    `sinc_once` flag (`dynpcm_common.c`): concurrent first encoder/reader
+    creation races (intermittent "encoder init failed"); `core.rs`
+    serializes creation with `CORE_CREATE_LOCK` — keep it (or fix properly
+    in `native/` and the FFmpeg port together). Duration labels must round
+    the **total** to milliseconds before splitting mins/secs
+    (`fmtDurationLong`, Rust `format_summary`, JS `formatSummary`) —
+    rounding only the remainder prints `:60.000` for exact-minute durations.
 
 ## Code conventions
 
@@ -226,3 +306,9 @@ JS semantics that must be replicated exactly in C:
 - Speed: the codec already runs at 37–519× realtime (mode-dependent);
   AVTX only lifts MDCT decode by ~6–8% because quantizer `pow()` and the
   range coder are the real bottlenecks, not the FFT.
+- Tauri installers are per-OS: Linux/macOS bundles must be built on a
+  matching-OS host (CI matrix or `build_web_app.py` there); cross-arch
+  within an OS needs the arch linker/sysroot (Linux ARM64 cross in
+  particular — prefer a native ARM64 host). The Player tab decodes via the
+  JS AudioWorklet player (whole-file, `maxDurationSec` 7200); file
+  encode/decode in the app always go through the native core.

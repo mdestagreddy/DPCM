@@ -17,13 +17,18 @@ format native (`libavcodec` + `libavformat`), dengan hasil yang
   tag encoder di INFO frame (lihat bawah). Mode akselerasi AVTX default
   menyimpang pada level ulp terakhir (lihat opsi `-use_avtx`).
 
-Ada dua implementasi: port FFmpeg di sini dan port C mandiri di
+Ada tiga implementasi: port FFmpeg di sini, port C mandiri di
 [`native/`](native/) (tool CLI `dpcm`, tanpa dependensi FFmpeg, selalu
-bit-exact). Keduanya berbagi format dan terverifikasi terhadap referensi JS
-yang sama.
+bit-exact), dan aplikasi desktop **DPCM Studio** berbasis Tauri di
+[`ui/web-app/`](ui/web-app/) (encode/decode/player/inspector/tagger GUI yang
+me-link langsung core C native, dengan tab Player memakai kelas
+`DPCMPlayer` JS asli). Ketiganya berbagi format dan terverifikasi terhadap
+referensi JS yang sama.
 
 Termasuk binary `ffmpeg`, `ffprobe`, dan `ffplay` build penuh
-(semua codec native FFmpeg + library eksternal utama) di [`dist/`](dist/).
+(semua codec native FFmpeg + library eksternal utama) di [`dist/`](dist/),
+serta installer Windows aplikasi DPCM Studio (`.exe`/`.msi`) di
+[`ui/web-app/installers/`](ui/web-app/installers/).
 
 ## Isi proyek
 
@@ -33,6 +38,8 @@ Termasuk binary `ffmpeg`, `ffprobe`, dan `ffplay` build penuh
 | `ffmpeg/` | Source FFmpeg (master) + port codec DPCM |
 | `dist/` | `ffmpeg.exe`, `ffprobe.exe`, `ffplay.exe`, `dpcm.exe` (native) + semua DLL runtime |
 | `native/` | Porting C standalone: library + CLI `dpcm` (`dpcm_enc/dec`, `dpcm_file`, `dpcm_meta`, WAV IO, `Makefile`, `verify_native.py`) |
+| `ui/web-app/` | Aplikasi desktop **DPCM Studio** (Tauri v2 + TypeScript): backend Rust me-link core C `native/` via FFI, tab Player memakai `DPCMPlayer` JS asli; build multi-arch lewat `build_web_app.py` |
+| `.cache/dpcm-web/` | Cache build cargo aplikasi Tauri (di luar folder aplikasi, bisa dihapus kapan saja; lihat `ui/web-app/.cargo/config.toml`) |
 | `tests/` | Harness verifikasi interop vs referensi JS (`verify.py`, `verify_meta.py`, `ref/`) |
 
 File port di tree FFmpeg:
@@ -199,6 +206,9 @@ python tests/verify_meta.py     # metadata: encode -metadata & SYLT byte-identic
                                 # stream-copy chapters+cover byte-identical,
                                 # encode ke pipe (header LIVE) terdecode JS dengan benar
 python native/verify_native.py    # tool native: encode byte-identical & decode exact vs JS
+cargo test --manifest-path ui/web-app/src-tauri/Cargo.toml
+                                    # aplikasi Tauri: roundtrip encode/decode/inspect/patch
+                                    # metadata (termasuk byte-compare vs native CLI), MDCT, cancel
 ```
 
 Referensi dibuat oleh `tests/gen_ref.js` / `tests/gen_meta_ref.js` dari
@@ -208,9 +218,12 @@ Referensi dibuat oleh `tests/gen_ref.js` / `tests/gen_meta_ref.js` dari
 ## Catatan & batasan
 
 - `DPCMPlayer`, `DPCMInspector`, dan `DPCMLrcHelper` adalah UI/player khusus
-  browser pada implementasi JS dan tidak diport; padanannya di ffmpeg adalah
-  `ffplay` (pemutaran), `ffprobe` (inspeksi + metadata), dan pemetaan
-  `synced_lyrics` di atas.
+  browser pada implementasi JS dan tidak diport ke C/FFmpeg; padanannya di
+  ffmpeg adalah `ffplay` (pemutaran), `ffprobe` (inspeksi + metadata), dan
+  pemetaan `synced_lyrics` di atas. Di aplikasi desktop Tauri
+  ([`ui/web-app/`](ui/web-app/)), kelas JS aslinya dipakai langsung oleh tab
+  Player (AudioWorklet), dengan report deep-inspect dari `DPCMPlayer`
+  sendiri.
 - Perpindahan format di tengah stream saat runtime (`setFormat` JS) tidak
   terekspos lewat AVCodec API; format dipilih statis per encode lewat
   `-sample_format` (mode MDCT maupun PCM/ADPCM penuh tetap byte-compatible).
@@ -235,6 +248,44 @@ python native/verify_native.py # 14 encode byte-identical + 6 decode exact
 ```
 
 Lihat [`native/README.md`](native/README.md) untuk detailnya.
+
+## Aplikasi desktop (Tauri)
+
+Di [`ui/web-app/`](ui/web-app/) ada aplikasi desktop **DPCM Studio**
+(Tauri v2 + TypeScript; backend Rust me-link langsung core C dari `native/`
+via FFI sehingga hasilnya byte-compatible, tanpa binary sidecar):
+
+| Tab | Padanan JS |
+| --- | --- |
+| **Encode** | `DPCMEncoder` — semua opsi (8 mode, bitrate, frame mode/ukuran, overlap, CRC16, stereo, psikoakustik MDCT, tag encoder) + preset dan form metadata |
+| **Decode** | `DPCMDecoder` — WAV PCM16/float32, suppress-noise, seek sample-accurate |
+| **Player** | `DPCMPlayer` asli (AudioWorklet): transport, telemetri live, tags/chapters/lirik tersinkron, cover art — dan report deep-inspect `DPCMInspector` yang dihitung player saat load |
+| **Inspector** | `DPCMInspector` (scan dangkal/dalam, distribusi rate/bit-depth/channel, ringkasan `formatSummary()`) |
+| **Metadata** | `DPCMMetadata` read/write/update/remove (patch in-place tanpa re-encode) + impor/ekspor LRC (`DPCMLrcHelper`) |
+
+Installer mendaftarkan asosiasi file `.dpcm`: klik dua kali file `.dpcm` di
+explorer membuka DPCM Studio dengan dialog pilihan **Decode | Play Audio
+(langsung memutar) | Inspect | Edit Metadata** — termasuk saat aplikasi
+sudah berjalan (single-instance forwarding).
+
+```bash
+cd ui/web-app
+npm install
+npm run tauri dev     # pengembangan
+npm run tauri build   # installer OS ini
+
+# Build multi-arch + installer (Windows x64/x86/ARM64, Linux x64/ARM64,
+# macOS x64/ARM64/universal), hasil terkumpul di dist-installers/<os>-<arch>/:
+python build_web_app.py --targets all
+python build_web_app.py --list-targets   # lihat rencana tanpa build
+```
+
+Installer hanya bisa dibundel di OS-nya sendiri; arsitektur lain dalam satu
+OS bisa di-cross-build bila linker-nya tersedia (detail dan batasan di
+[`ui/web-app/README.md`](ui/web-app/README.md), termasuk catatan bahwa
+**build awal meng-compile seluruh dependency tree Tauri (±300 crate) —
+beberapa menit pada CPU 100% dengan RAM beberapa GB, terutama saat link LTO
+terakhir**; build berikutnya inkremental dan cepat).
 
 ## Lisensi
 
