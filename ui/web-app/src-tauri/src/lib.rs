@@ -50,6 +50,7 @@ pub fn run() {
             commands::read_text_file,
             commands::write_text_file,
             commands::take_pending_open_file,
+            commands::open_project_repo,
         ])
         .build(tauri::generate_context!())
         .expect("error while building DPCM Studio");

@@ -5,7 +5,7 @@ import { mountInspector } from "./inspector";
 import { mountMetadata } from "./metadata";
 import { createOpenFileChooser } from "./open-file";
 import { mountPlayer } from "./player";
-import { onFileDrop, onOpenFile, takePendingOpenFile, errText } from "./tauri";
+import { onFileDrop, onOpenFile, openProjectRepo, takePendingOpenFile, errText } from "./tauri";
 import { baseName, setStatus } from "./util";
 
 type TabName = "encode" | "decode" | "player" | "inspector" | "metadata";
@@ -96,6 +96,14 @@ void onFileDrop((paths) => {
   }
 }).catch(() => {
   // drag-drop unavailable in this environment; file pickers still work
+});
+
+// Footer repo link: open in the system browser, never navigate the WebView.
+document.getElementById("repo-link")?.addEventListener("click", (e) => {
+  e.preventDefault();
+  void openProjectRepo().catch((err) =>
+    setStatus(`Cannot open browser: ${errText(err)}`, "error"),
+  );
 });
 
 setStatus("Ready — codec core: native C (byte-compatible with dpcm.js)");

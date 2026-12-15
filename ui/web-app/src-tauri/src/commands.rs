@@ -198,6 +198,29 @@ pub fn read_text_file(path: String) -> Result<String, String> {
     std::fs::read_to_string(&path).map_err(|e| format!("cannot read {}: {}", path, e))
 }
 
+const PROJECT_REPO_URL: &str = "https://github.com/mdestagreddy/DPCM";
+
+/// Open the project repository in the user's default browser (spawned
+/// OS handler — the WebView itself must never navigate away from the app).
+#[tauri::command]
+pub fn open_project_repo() -> Result<(), String> {
+    open_url(PROJECT_REPO_URL)
+}
+
+fn open_url(url: &str) -> Result<(), String> {
+    #[cfg(target_os = "windows")]
+    let result = std::process::Command::new("rundll32")
+        .args(["url.dll,FileProtocolHandler", url])
+        .spawn();
+    #[cfg(target_os = "macos")]
+    let result = std::process::Command::new("open").arg(url).spawn();
+    #[cfg(target_os = "linux")]
+    let result = std::process::Command::new("xdg-open").arg(url).spawn();
+    #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
+    let result = std::process::Command::new("open").arg(url).spawn();
+    result.map(|_| ()).map_err(|e| format!("cannot open browser: {}", e))
+}
+
 /// Path handed to the app by the OS file association (double-clicked
 /// `.dpcm`): consumed once by the frontend chooser via
 /// `take_pending_open_file`, or pushed live via the `dpcm://open-file`

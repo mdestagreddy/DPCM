@@ -145,6 +145,12 @@ export async function onFileDrop(cb: (paths: string[]) => void): Promise<Unliste
   });
 }
 
+/** Open the project repository in the user's default browser (Rust-side
+ * spawn, so the WebView itself never navigates away from the app). */
+export function openProjectRepo(): Promise<void> {
+  return invoke("open_project_repo");
+}
+
 export function errText(e: unknown): string {
   if (typeof e === "string") return e;
   if (e instanceof Error) return e.message;

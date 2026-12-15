@@ -219,3 +219,5 @@ input:focus, select:focus, textarea:focus { outline: 2px solid var(--accent); ou
 #status-dot.ok { background: var(--ok); }
 #status-dot.error { background: var(--err); }
 #status-text { flex: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#repo-link { color: var(--muted); text-decoration: none; font-weight: 600; white-space: nowrap; }
+#repo-link:hover { color: var(--accent); text-decoration: underline; }
