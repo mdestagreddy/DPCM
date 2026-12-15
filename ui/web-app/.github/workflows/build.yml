@@ -63,14 +63,17 @@ jobs:
           tauriScript: npx tauri
           args: --bundles ${{ matrix.bundles }}
 
+      # .cargo/config.toml redirects target-dir to ../../.cache/dpcm-web/target
+      # (relative to ui/web-app), keeping multi-GB build artifacts out of the
+      # app folder — bundle outputs land under that cache dir on CI too.
       - name: Upload installers
         uses: actions/upload-artifact@v4
         with:
           name: dpcm-studio-${{ matrix.os }}
           path: |
-            ui/web-app/src-tauri/target/release/bundle/**/*.exe
-            ui/web-app/src-tauri/target/release/bundle/**/*.msi
-            ui/web-app/src-tauri/target/release/bundle/**/*.deb
-            ui/web-app/src-tauri/target/release/bundle/**/*.AppImage
-            ui/web-app/src-tauri/target/release/bundle/**/*.dmg
+            .cache/dpcm-web/target/release/bundle/**/*.exe
+            .cache/dpcm-web/target/release/bundle/**/*.msi
+            .cache/dpcm-web/target/release/bundle/**/*.deb
+            .cache/dpcm-web/target/release/bundle/**/*.AppImage
+            .cache/dpcm-web/target/release/bundle/**/*.dmg
           if-no-files-found: warn

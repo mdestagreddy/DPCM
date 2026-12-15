@@ -1,0 +1,9 @@
+# Keep cargo build artifacts OUT of the app folder: src-tauri/target/ grows
+# by gigabytes across dev/test/release builds (measured ~6.7 GB) and is
+# never pruned automatically. Redirecting target-dir here puts everything
+# in a single sibling cache that `npm run clean` can wipe in one go, and
+# keeps the shorter path well under Windows long-path limits.
+# Relative paths in .cargo/config.toml resolve against the directory
+# containing .cargo/ (i.e. ui/web-app/), so this is: <repo>/.cache/dpcm-web/target
+[build]
+target-dir = "../../.cache/dpcm-web/target"

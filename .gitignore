@@ -13,3 +13,4 @@
 *.jsdec.f32
 
 __pycache__/
+.cache/

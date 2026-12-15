@@ -91,8 +91,19 @@ cd ui/web-app
 npm install
 
 npm run tauri dev          # dev window (Vite on :1420 + cargo)
-npm run tauri build        # release installers for this OS → src-tauri/target/release/bundle/
+npm run tauri build        # release installers for this OS
 ```
+
+> **Where build artifacts live:** `.cargo/config.toml` redirects cargo's
+> `target-dir` to `../../.cache/dpcm-web/target` (in the monorepo:
+> `<DPCM>/.cache/dpcm-web/target` — outside this app folder). Cargo's target
+> dir otherwise grows by gigabytes across dev/test/release builds and is
+> never pruned automatically; keeping it outside `ui/web-app/` keeps this
+> folder at ~70 MB (mostly `node_modules/`). Installers from `tauri build`
+> land in `<cache>/target/release/bundle/<os>/`; copies of the current
+> Windows installers are kept in `installers/` (gitignored). Reclaim space
+> any time with `npm run clean` (artifacts only) or `npm run clean:all`
+> (also `node_modules/`).
 
 Windows (from this machine's MSYS2 setup, where the default Rust host is
 `x86_64-pc-windows-gnu` — note: for `--no-bundle` runs, copy
@@ -102,8 +113,8 @@ automatically):
 
 ```powershell
 npm run tauri -- build --bundles nsis,msi
-# → src-tauri/target/release/bundle/nsis/DPCM Studio_*_setup.exe
-# → src-tauri/target/release/bundle/msi/DPCM Studio_*.msi
+# → ../../.cache/dpcm-web/target/release/bundle/nsis/DPCM Studio_*_setup.exe
+# → ../../.cache/dpcm-web/target/release/bundle/msi/DPCM Studio_*.msi
 ```
 
 Build all bundles for the current OS (Tauri only builds bundles valid for the

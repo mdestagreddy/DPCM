@@ -54,7 +54,7 @@ pub fn run() {
         .build(tauri::generate_context!())
         .expect("error while building DPCM Studio");
 
-    app.run(|app_handle, event| {
+    app.run(|_app_handle, event| {
         // macOS: Finder double-click delivers files as an Opened run event
         // instead of argv. (Variant only exists on macOS/iOS/Android.)
         #[cfg(any(target_os = "macos", target_os = "ios", target_os = "android"))]
@@ -63,7 +63,7 @@ pub fn run() {
                 if let Ok(path) = url.to_file_path() {
                     let s = path.to_string_lossy().into_owned();
                     if s.to_lowercase().ends_with(".dpcm") {
-                        queue_open_file(app_handle, s);
+                        queue_open_file(_app_handle, s);
                     }
                 }
             }

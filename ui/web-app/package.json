@@ -10,7 +10,9 @@
     "preview": "vite preview",
     "tauri": "tauri",
     "sync-native": "node scripts/sync-native-core.mjs",
-    "sync-js": "node scripts/sync-dpcm-js.mjs"
+    "sync-js": "node scripts/sync-dpcm-js.mjs",
+    "clean": "node scripts/clean.mjs",
+    "clean:all": "node scripts/clean.mjs --all"
   },
   "dependencies": {
     "@tauri-apps/api": "^2",
