@@ -1,12 +1,14 @@
 mod commands;
 mod core;
 mod ffi;
+mod media;
 mod model;
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::sync::atomic::AtomicBool;
 use tauri::{Emitter, Manager};
+use tauri_plugin_global_shortcut::{Code, ShortcutState};
 
 /// Queue a `.dpcm` path for the frontend chooser and notify the window
 /// (used by the single-instance argv forwarding and macOS Opened events).
@@ -32,11 +34,36 @@ pub fn run() {
             }
         }))
         .plugin(tauri_plugin_dialog::init())
+        // Hardware media keys -> the same "media-command" events the
+        // tray menu and the Windows SMTC session emit (see media.rs).
+        .plugin(
+            tauri_plugin_global_shortcut::Builder::new()
+                .with_handler(|app, shortcut, event| {
+                    if event.state() == ShortcutState::Pressed {
+                        let action = match shortcut.key {
+                            Code::MediaPlayPause => Some("toggle"),
+                            Code::MediaTrackNext => Some("next"),
+                            Code::MediaTrackPrevious => Some("previous"),
+                            Code::MediaStop => Some("stop"),
+                            _ => None,
+                        };
+                        if let Some(action) = action {
+                            let _ = app.emit("media-command", action.to_string());
+                        }
+                    }
+                })
+                .build(),
+        )
         .manage(commands::Jobs(Arc::new(Mutex::new(HashMap::<
             String,
             Arc<AtomicBool>,
         >::new()))))
         .manage(commands::OpenFileState(Arc::new(Mutex::new(initial_open))))
+        .manage(media::MediaState::default())
+        .setup(|app| {
+            media::init(app.handle());
+            Ok(())
+        })
         .invoke_handler(tauri::generate_handler![
             commands::encode_file,
             commands::decode_file,
@@ -51,6 +78,7 @@ pub fn run() {
             commands::write_text_file,
             commands::take_pending_open_file,
             commands::open_project_repo,
+            media::set_media_state,
         ])
         .build(tauri::generate_context!())
         .expect("error while building DPCM Studio");

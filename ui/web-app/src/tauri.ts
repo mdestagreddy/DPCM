@@ -151,6 +151,31 @@ export function openProjectRepo(): Promise<void> {
   return invoke("open_project_repo");
 }
 
+export interface MediaStatePayload {
+  playing: boolean;
+  title: string;
+  artist: string;
+  album: string;
+  position: number;
+  duration: number;
+  rate: number;
+}
+
+/** Report Player state to the OS media session (tray + SMTC). */
+export function setMediaState(payload: MediaStatePayload): Promise<void> {
+  return invoke("set_media_state", { payload });
+}
+
+/** OS media commands: tray menu, SMTC buttons, hardware media keys. */
+export async function onMediaCommand(cb: (action: string) => void): Promise<UnlistenFn> {
+  return listen<string>("media-command", (e) => cb(e.payload));
+}
+
+/** SMTC timeline scrub position (seconds). */
+export async function onMediaSeek(cb: (seconds: number) => void): Promise<UnlistenFn> {
+  return listen<number>("media-seek", (e) => cb(e.payload));
+}
+
 export function errText(e: unknown): string {
   if (typeof e === "string") return e;
   if (e instanceof Error) return e.message;

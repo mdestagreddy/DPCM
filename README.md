@@ -28,7 +28,7 @@ referensi JS yang sama.
 Termasuk binary `ffmpeg`, `ffprobe`, dan `ffplay` build penuh
 (semua codec native FFmpeg + library eksternal utama) di [`dist/`](dist/),
 serta installer Windows aplikasi DPCM Studio (`.exe`/`.msi`) di
-[`ui/web-app/installers/`](ui/web-app/installers/).
+| `ui/web-app/installers/` | (removed - installer artifacts now only in `dist-installers/`)
 
 ## Isi proyek
 
@@ -184,7 +184,7 @@ dokumentasi HTML, tidak memengaruhi binary. Library yang gagal deteksi
 dapat dilepas dari daftar `--enable-*`-nya; sisanya tetap ter-build.
 
 Build ulang semuanya (FFmpeg → `dist/`, tool native → `dist/dpcm.exe`,
-installer Tauri → `ui/web-app/installers/` dan `ui/web-app/installer/`)
+installer Tauri -> `ui/web-app/installers/` dan `ui/web-app/installer/` (both now point to dist-installers/)
 cukup dengan satu skrip, dan sisa build dibersihkan oleh skrip pasangannya:
 
 ```bash
@@ -296,7 +296,7 @@ via FFI sehingga hasilnya byte-compatible, tanpa binary sidecar):
 | --- | --- |
 | **Encode** | `DPCMEncoder` — semua opsi (8 mode, bitrate, frame mode/ukuran, overlap, CRC16, stereo, psikoakustik MDCT, tag encoder) + preset dan form metadata |
 | **Decode** | `DPCMDecoder` — WAV PCM16/float32, suppress-noise, seek sample-accurate |
-| **Player** | `DPCMPlayer` asli (AudioWorklet): transport + playlist (add/clear/shuffle/repeat, next/prev, drop banyak file, tersimpan di localStorage), volume 0..tak terbatas & playback rate bertanda [-16,16] (negatif = reverse) langsung di `process()`, shortcut keyboard, telemetri live, tags/chapters/lirik tersinkron, cover art — dan report deep-inspect `DPCMInspector` yang dihitung player saat load |
+| **Player** | `DPCMPlayer` asli (AudioWorklet): transport + playlist (add/clear/shuffle/repeat, next/prev, drop banyak file, tersimpan di localStorage), volume 0..tak terbatas & playback rate bertanda [-16,16] (negatif = reverse) langsung di `process()`, shortcut keyboard, kontrol media langsung dari OS (menu tray sistem, sesi media SMTC Windows dengan judul/tag & timeline, media keys hardware), telemetri live, tags/chapters/lirik tersinkron, cover art — dan report deep-inspect `DPCMInspector` yang dihitung player saat load |
 | **Inspector** | `DPCMInspector` (scan dangkal/dalam, distribusi rate/bit-depth/channel, ringkasan `formatSummary()`) |
 | **Metadata** | `DPCMMetadata` read/write/update/remove (patch in-place tanpa re-encode) + impor/ekspor LRC (`DPCMLrcHelper`) |
 

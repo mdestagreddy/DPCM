@@ -27,8 +27,8 @@ the same JS reference vectors.
 
 Prebuilt `ffmpeg`, `ffprobe`, and `ffplay` binaries (full build: all native
 FFmpeg codecs + major external libraries) are in [`dist/`](dist/), plus
-Windows installers for the DPCM Studio desktop app (`.exe`/`.msi`) in
-[`ui/web-app/installers/`](ui/web-app/installers/).
+Windows installers for the DPCM Studio desktop app (.exe/.msi) in ui/web-app/dist-installers/.
+Windows installers for the DPCM Studio desktop app (.exe/.msi) in ui/web-app/dist-installers/.
 
 ## Project layout
 
@@ -185,7 +185,7 @@ detection (`libplacebo`, `vulkan`, `libvmaf`, `librist`, `libzmq`, `vid.stab`)
 can be dropped from the `--enable-*` list; everything else still builds.
 
 Rebuild everything (FFmpeg → `dist/`, native tool → `dist/dpcm.exe`,
-Tauri installers → `ui/web-app/installers/` and `ui/web-app/installer/`)
+Tauri installers -> ui/web-app/dist-installers/
 with one script, and remove build remnants with its companion:
 
 ```bash
@@ -295,11 +295,11 @@ directly, so output stays byte-compatible with no sidecar binary):
 | --- | --- |
 | **Encode** | `DPCMEncoder` — every option (8 modes, bitrate, frame mode/size, overlap, CRC16, stereo, MDCT psychoacoustics, encoder tag) + presets and a metadata form |
 | **Decode** | `DPCMDecoder` — PCM16/float32 WAV out, noise suppression, sample-accurate seek |
-| **Player** | the original `DPCMPlayer` (AudioWorklet): transport + playlist (add/clear/shuffle/repeat, next/prev, multi-file drop, persisted in localStorage), volume 0..unlimited & signed playback rate [-16,16] (negative = reverse) applied inside `process()`, keyboard shortcuts, live telemetry, tags/chapters/synced lyrics, cover art — plus the `DPCMInspector` deep-inspect report the player computes on load |
+| **Player** | the original `DPCMPlayer` (AudioWorklet): transport + playlist (add/clear/shuffle/repeat, next/prev, multi-file drop, persisted in localStorage), volume 0..unlimited & signed playback rate [-16,16] (negative = reverse) applied inside `process()`, keyboard shortcuts, direct OS media control (system tray menu, Windows SMTC media session with title/tags & timeline, hardware media keys), live telemetry, tags/chapters/synced lyrics, cover art — plus the `DPCMInspector` deep-inspect report the player computes on load |
 | **Inspector** | `DPCMInspector` (shallow/deep scan, sample-rate/bit-depth/channel distributions, `formatSummary()` text) |
 | **Metadata** | `DPCMMetadata` read/write/update/remove (in-place patch, no re-encode) + LRC import/export (`DPCMLrcHelper`) |
 
-The installers register a `.dpcm` file association: double-clicking a
+Installers can only be bundled on their own OS; other architectures within
 `.dpcm` file opens DPCM Studio with a chooser — **Decode | Play Audio
 (starts playing immediately) | Inspect | Edit Metadata** — even when the
 app is already running (single-instance forwarding).

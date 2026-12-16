@@ -6416,6 +6416,148 @@ class DPCMDecoder {
 
     return N;
   }
+  
+  _flushMdctDelay(baseSampleRate, dstL, dstR, dstSampleOffset, delaySampleRate = this.mdctLastSampleRate) {
+    if (!this.hasMdctHist || this.mdctDelayCount <= 0) {
+      return 0;
+    }
+    const validCount = this.mdctDelayCount;
+    const activeSampleRate = delaySampleRate > 0 ? delaySampleRate : baseSampleRate;
+    this.hasMdctHist = false;
+    this.mdctDelayCount = 0;
+  
+    if (activeSampleRate === baseSampleRate) {
+      for (let i = 0; i < validCount; i++) {
+        dstL[dstSampleOffset + i] = this.mdctDelayL[i];
+        dstR[dstSampleOffset + i] = this.mdctDelayR[i];
+      }
+      return validCount;
+    }
+  
+    const frameInL = this.frameInL;
+    const frameInR = this.frameInR;
+    const sincTable = this.sincTable;
+  
+    for (let g = 0; g < 8; g++) {
+      frameInL[g] = this.histL[g];
+      frameInR[g] = this.histR[g];
+    }
+    for (let i = 0; i < validCount; i++) {
+      frameInL[8 + i] = this.mdctDelayL[i];
+      frameInR[8 + i] = this.mdctDelayR[i];
+    }
+  
+    const lastIdx = 7 + validCount;
+    const lastL = frameInL[lastIdx];
+    const lastR = frameInR[lastIdx];
+    for (let g = 1; g <= 8; g++) {
+      const mirrorRightIdx = Math.max(8, lastIdx - g);
+      frameInL[lastIdx + g] = 2.0 * lastL - frameInL[mirrorRightIdx];
+      frameInR[lastIdx + g] = 2.0 * lastR - frameInR[mirrorRightIdx];
+    }
+  
+    const prevExact = this.mdctExactOutCursor;
+    const nextExact = prevExact + (validCount * baseSampleRate) / activeSampleRate;
+    const startOutSample = Math.round(prevExact);
+    const endOutSample = Math.round(nextExact);
+    const upsampledCount = Math.max(1, endOutSample - startOutSample);
+    this.mdctExactOutCursor = nextExact;
+  
+    const phaseOffset = startOutSample - prevExact;
+    const exactInStep = activeSampleRate / baseSampleRate;
+    const maxSrcPos = validCount - 0.50001;
+  
+    for (let n = 0; n < upsampledCount; n++) {
+      const rawPos = (n + 0.5 + phaseOffset) * exactInStep - 0.5;
+      const srcPos = rawPos < -1.0 ? -1.0 : rawPos > maxSrcPos ? maxSrcPos : rawPos;
+      const i0 = Math.floor(srcPos);
+      const mu = srcPos - i0;
+      const phaseIdx = ((mu * 1024.0) | 0) & 1023;
+      const tOff = phaseIdx << 4;
+      const base = i0 + 1;
+  
+      const sL =
+        frameInL[base] * sincTable[tOff] +
+        frameInL[base + 1] * sincTable[tOff + 1] +
+        frameInL[base + 2] * sincTable[tOff + 2] +
+        frameInL[base + 3] * sincTable[tOff + 3] +
+        frameInL[base + 4] * sincTable[tOff + 4] +
+        frameInL[base + 5] * sincTable[tOff + 5] +
+        frameInL[base + 6] * sincTable[tOff + 6] +
+        frameInL[base + 7] * sincTable[tOff + 7] +
+        frameInL[base + 8] * sincTable[tOff + 8] +
+        frameInL[base + 9] * sincTable[tOff + 9] +
+        frameInL[base + 10] * sincTable[tOff + 10] +
+        frameInL[base + 11] * sincTable[tOff + 11] +
+        frameInL[base + 12] * sincTable[tOff + 12] +
+        frameInL[base + 13] * sincTable[tOff + 13] +
+        frameInL[base + 14] * sincTable[tOff + 14] +
+        frameInL[base + 15] * sincTable[tOff + 15];
+      dstL[dstSampleOffset + n] = (sL === sL && sL !== Infinity && sL !== -Infinity) ? sL : 0.0;
+  
+      const sR =
+        frameInR[base] * sincTable[tOff] +
+        frameInR[base + 1] * sincTable[tOff + 1] +
+        frameInR[base + 2] * sincTable[tOff + 2] +
+        frameInR[base + 3] * sincTable[tOff + 3] +
+        frameInR[base + 4] * sincTable[tOff + 4] +
+        frameInR[base + 5] * sincTable[tOff + 5] +
+        frameInR[base + 6] * sincTable[tOff + 6] +
+        frameInR[base + 7] * sincTable[tOff + 7] +
+        frameInR[base + 8] * sincTable[tOff + 8] +
+        frameInR[base + 9] * sincTable[tOff + 9] +
+        frameInR[base + 10] * sincTable[tOff + 10] +
+        frameInR[base + 11] * sincTable[tOff + 11] +
+        frameInR[base + 12] * sincTable[tOff + 12] +
+        frameInR[base + 13] * sincTable[tOff + 13] +
+        frameInR[base + 14] * sincTable[tOff + 14] +
+        frameInR[base + 15] * sincTable[tOff + 15];
+      dstR[dstSampleOffset + n] = (sR === sR && sR !== Infinity && sR !== -Infinity) ? sR : 0.0;
+    }
+  
+    if (upsampledCount >= 8) {
+      const tailStart = dstSampleOffset + upsampledCount - 8;
+      for (let g = 0; g < 8; g++) {
+        this.mdctLastOutL[g] = dstL[tailStart + g];
+        this.mdctLastOutR[g] = dstR[tailStart + g];
+      }
+      this.hasMdctLastOut = true;
+    } else {
+      const keep = 8 - upsampledCount;
+      this.mdctLastOutL.copyWithin(0, upsampledCount, 8);
+      this.mdctLastOutR.copyWithin(0, upsampledCount, 8);
+      for (let g = 0; g < upsampledCount; g++) {
+        this.mdctLastOutL[keep + g] = dstL[dstSampleOffset + g];
+        this.mdctLastOutR[keep + g] = dstR[dstSampleOffset + g];
+      }
+      this.hasMdctLastOut = true;
+    }
+  
+    return upsampledCount;
+  }
+  
+  flushStream() {
+    if (!this.hasMdctHist || this.mdctDelayCount <= 0) {
+      return {
+        left: this.outL.subarray(0, 0),
+        right: this.outR.subarray(0, 0),
+        sampleRate: this.headerInfo.baseSampleRate,
+        framesDecoded: 0,
+        recoveredFrames: this.recoveredFrames,
+        skippedCorruptedBytes: this.skippedCorruptedBytes,
+      };
+    }
+    const baseRate = this.headerInfo.baseSampleRate;
+    const flushed = this._flushMdctDelay(baseRate, this.outL, this.outR, 0);
+    return {
+      left: this.outL.subarray(0, flushed),
+      right: this.outR.subarray(0, flushed),
+      sampleRate: baseRate,
+      framesDecoded: 0,
+      recoveredFrames: this.recoveredFrames,
+      skippedCorruptedBytes: this.skippedCorruptedBytes,
+    };
+  }
 
   _applyLowBitNoiseSuppression(dstL, dstR, startOffset, count, sampleRate, formatId) {
     if (count <= 0) return;
@@ -7000,6 +7142,7 @@ class DPCMDecoder {
     let cumulativeOutSamples = 0;
     let mdctExactOutCursor = 0.0;
     let mdctSegFrameIdx = 0;
+    let mdctSegPrevRate = -1;
     let indexedCount = 0;
 
     while (indexedCount < maxIndexable && readPtr + frameHdrSize <= byteLength) {
@@ -7021,17 +7164,20 @@ class DPCMDecoder {
       this.seekStartSamples[indexedCount] = cumulativeOutSamples;
 
       if (chk.formatId === FORMAT_MDCT) {
-        if (mdctSegFrameIdx === 0) {
+        if (mdctSegFrameIdx === 0 || chk.activeSampleRate !== mdctSegPrevRate) {
           mdctExactOutCursor = 0.0;
+          mdctSegFrameIdx = 1;
+          mdctSegPrevRate = chk.activeSampleRate;
         } else {
           const nextExact = mdctExactOutCursor + (chk.inSampleCount * baseSampleRate) / chk.activeSampleRate;
           const netMdctSamples = Math.round(nextExact) - Math.round(mdctExactOutCursor);
           mdctExactOutCursor = nextExact;
           cumulativeOutSamples += netMdctSamples;
+          mdctSegFrameIdx++;
         }
-        mdctSegFrameIdx++;
       } else {
         mdctSegFrameIdx = 0;
+        mdctSegPrevRate = -1;
         const stepRatio = chk.activeSampleRate / baseSampleRate;
         const baseDecoded = chk.activeSampleRate === baseSampleRate
           ? chk.inSampleCount
@@ -7353,7 +7499,8 @@ class DPCMDecoder {
     // Cross-format bridge handling (PCM/ADPCM <-> MDCT)
     const wasMdct = this.prevFormatId === FORMAT_MDCT;
     const nowMdct = formatId === FORMAT_MDCT;
-
+    let flushedBeforePcm = 0;
+    
     if (!wasMdct && nowMdct) {
       this.pcmBridgeTailLen = (this.hasPrevTail && this.prevOverlapLen > 0) ? this.prevOverlapLen : 0;
       if (this.pcmBridgeTailLen > 0) {
@@ -7366,6 +7513,8 @@ class DPCMDecoder {
       this.hasMdctHist = false;
       this.mdctExactOutCursor = 0.0;
     } else if (wasMdct && !nowMdct) {
+      flushedBeforePcm = this._flushMdctDelay(baseSampleRate, dstL, dstR, dstSampleOffset);
+      dstSampleOffset += flushedBeforePcm;
       this.hasPrevTail = this.hasMdctLastOut;
       this.prevOverlapLen = 0;
       this.mdctDelayCount = 0;
@@ -7377,13 +7526,17 @@ class DPCMDecoder {
 
     let payloadPtr = srcByteOffset + this.headerInfo.frameHeaderSize;
     if (formatId === FORMAT_MDCT) {
+      let flushedRateChange = 0;
       if (this.mdctLastSampleRate !== -1 && this.mdctLastSampleRate !== activeSampleRate) {
+        flushedRateChange = this._flushMdctDelay(baseSampleRate, dstL, dstR, dstSampleOffset, this.mdctLastSampleRate);
+        dstSampleOffset += flushedRateChange;
         if (this.prevTailL) this.prevTailL.fill(0);
         if (this.prevTailR) this.prevTailR.fill(0);
         this.hasPrevTail = false;
         this.prevOverlapLen = 0;
         this.mdctDelayCount = 0;
         this.hasMdctHist = false;
+        this.mdctExactOutCursor = 0.0;
         this.mdctPrevBandRmsL.fill(0);
         this.mdctPrevBandRmsR.fill(0);
         this.mdctHadPrevIS = false;
@@ -7492,8 +7645,8 @@ class DPCMDecoder {
           applyBridgeAndRecordMdctTail(produced);
         }
         this.prevFormatId = formatId;
-        this.lastSamplesProduced = produced;
-        return produced;
+        this.lastSamplesProduced = flushedRateChange + produced;
+        return this.lastSamplesProduced;
       }
 
       const produced = this._reconstructMdctBlock(
@@ -7516,7 +7669,7 @@ class DPCMDecoder {
       if (produced <= 0) {
         this.prevFormatId = formatId;
         this.lastSamplesProduced = 0;
-        return 0;
+        return flushedRateChange;
       }
 
       const rawL = this.decOutL;
@@ -7631,8 +7784,8 @@ class DPCMDecoder {
 
       applyBridgeAndRecordMdctTail(upsampledCount);
       this.prevFormatId = formatId;
-      this.lastSamplesProduced = upsampledCount;
-      return upsampledCount;
+      this.lastSamplesProduced = flushedRateChange + upsampledCount;
+      return this.lastSamplesProduced;
     } else if (formatId === FORMAT_ADPCM4 || formatId === FORMAT_ADPCM3) {
       DPCMDecoder._decodeAdpcmBlock(
         srcView,
@@ -7872,8 +8025,8 @@ class DPCMDecoder {
 
     this.prevActiveSampleRate = activeSampleRate;
     this.prevFormatId = formatId;
-    this.lastSamplesProduced = netOutSamples;
-    return netOutSamples;
+    this.lastSamplesProduced = flushedBeforePcm + netOutSamples;
+    return this.lastSamplesProduced;
   }
 
   // ==========================================================================
@@ -8067,6 +8220,11 @@ class DPCMDecoder {
       readPtr += this.lastBytesConsumed;
       writeSampleCursor += produced;
       if (produced > 0) decodedFrames++;
+    }
+
+    if (this.hasMdctHist && this.mdctDelayCount > 0) {
+      this._ensureOutputCapacity(writeSampleCursor + 256);
+      writeSampleCursor += this._flushMdctDelay(info.baseSampleRate, this.outL, this.outR, writeSampleCursor);
     }
 
     const finalSampleCount = (info.hasInfoFrame && info.totalOutputSamples > 0)
@@ -8492,6 +8650,8 @@ class DPCMInspector {
     let totalOverlapSamples = 0;
     let netMissingCompensated = 0;
     let mdctExactOutCursor = 0.0;
+    let mdctSegFrameIdx = 0;
+    let mdctSegPrevRate = -1;
     let mdctSegFrames = 0;
     let monoFrames = 0;
     let lrStereoFrames = 0;
@@ -9029,8 +9189,12 @@ class DPCMPlayer {
             if (msg.playbackRate !== undefined) this.playbackRate = sanitizePlayerRate(msg.playbackRate);
 
             const rateScale = this.headerInfo.baseSampleRate > 0
-            ? (sampleRate / this.headerInfo.baseSampleRate)
-            : 1;
+              ? (sampleRate / this.headerInfo.baseSampleRate)
+               : 1;
+            this._totalPushedSamples = 0;
+            this._maxStreamSamples = (this.headerInfo.hasInfoFrame && this.headerInfo.totalOutputSamples > 0)
+              ? Math.round(this.headerInfo.totalOutputSamples * rateScale)
+              : Infinity;
             this._fillRingBuffer(0);
             if (this.playbackRate < 0) {
               // Reverse playback of a freshly loaded track starts at its end.
@@ -9057,6 +9221,8 @@ class DPCMPlayer {
             this.ended = false;
             this.streamEnded = false;
             this.playing = Boolean(msg.autoPlay);
+            this._totalPushedSamples = 0;
+            this._maxStreamSamples = Infinity;
             if (msg.volume !== undefined) this.volume = sanitizePlayerVolume(msg.volume);
             if (msg.playbackRate !== undefined) this.playbackRate = sanitizePlayerRate(msg.playbackRate);
 
@@ -9087,6 +9253,10 @@ class DPCMPlayer {
               this._pushSamplesToRing(res.left, res.right, res.left.length);
             }
           } else if (msg.type === 'endStream') {
+            const tailRes = this.decoder.flushStream();
+            if (tailRes.left.length > 0) {
+              this._pushSamplesToRing(tailRes.left, tailRes.right, tailRes.left.length);
+            }
             this.streamEnded = true;
           } else if (msg.type === 'play') {
             if (this.mode === 'file' && this.ended && this.dpcmBytes) {
@@ -9266,8 +9436,12 @@ class DPCMPlayer {
           this._posAbs = this.currentSample;
           this._histBaseAbs = this.currentSample;
           this._histCount = 0;
+          const rateScale = this.headerInfo.baseSampleRate > 0
+            ? (sampleRate / this.headerInfo.baseSampleRate)
+            : 1;
+          this._totalPushedSamples = Math.round((seekRes.frameStartSample + seekRes.subFrameSampleOffset) * rateScale);
           this.ended = false;
-
+          
           this._fillRingBuffer(seekRes.subFrameSampleOffset);
         }
 
@@ -9277,6 +9451,37 @@ class DPCMPlayer {
           const fmtId = this.headerInfo.formatId;
           const hdrSize = this.headerInfo.frameHeaderSize;
           let skip = skipInitialSamples | 0;
+          
+          const pushDecodedSpan = (producedCount) => {
+            const startIdx = skip < producedCount ? skip : producedCount;
+            skip = skip > producedCount ? skip - producedCount : 0;
+        
+            let endIdx = producedCount;
+            if (Number.isFinite(this._maxStreamSamples)) {
+              const remAllowed = Math.max(0, this._maxStreamSamples - this._totalPushedSamples);
+              if (endIdx - startIdx > remAllowed) {
+                endIdx = startIdx + remAllowed;
+              }
+            }
+        
+            const mask = this.ringMask;
+            let wIdx = this.ringWriteIdx;
+            const ringL = this.ringL;
+            const ringR = this.ringR;
+            const srcL = this.tempFrameL;
+            const srcR = this.tempFrameR;
+        
+            for (let i = startIdx; i < endIdx; i++) {
+              ringL[wIdx] = srcL[i];
+              ringR[wIdx] = srcR[i];
+              wIdx = (wIdx + 1) & mask;
+            }
+        
+            const written = Math.max(0, endIdx - startIdx);
+            this.ringWriteIdx = wIdx;
+            this.ringAvailable += written;
+            this._totalPushedSamples += written;
+          };
 
           // Keep enough buffered source samples for the current varispeed
           // (one 128-frame quantum consumes ~128*|rate| source samples).
@@ -9308,25 +9513,15 @@ class DPCMPlayer {
               this.instantKbps = (consumedBytes * 8.0) / (durSec * 1000.0);
             }
 
-            const startIdx = skip < produced ? skip : produced;
-            skip = skip > produced ? skip - produced : 0;
-
-            const mask = this.ringMask;
-            let wIdx = this.ringWriteIdx;
-            const ringL = this.ringL;
-            const ringR = this.ringR;
-            const srcL = this.tempFrameL;
-            const srcR = this.tempFrameR;
-
-            for (let i = startIdx; i < produced; i++) {
-              ringL[wIdx] = srcL[i];
-              ringR[wIdx] = srcR[i];
-              wIdx = (wIdx + 1) & mask;
+            pushDecodedSpan(produced);
+          }
+          
+          if (this.readByteOffset + hdrSize > this.dpcmView.byteLength &&
+            this.decoder.hasMdctHist && this.decoder.mdctDelayCount > 0) {
+            const flushed = this.decoder._flushMdctDelay(sampleRate, this.tempFrameL, this.tempFrameR, 0);
+            if (flushed > 0) {
+              pushDecodedSpan(flushed);
             }
-
-            const written = produced - startIdx;
-            this.ringWriteIdx = wIdx;
-            this.ringAvailable += written;
           }
         }
 

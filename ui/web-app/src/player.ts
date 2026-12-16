@@ -15,9 +15,12 @@ import { toLrc } from "./lrc";
 import {
   decodeFile,
   errText,
+  onMediaCommand,
+  onMediaSeek,
   pickOpen,
   pickSave,
   readFileBase64,
+  setMediaState,
   writeTextFile,
 } from "./tauri";
 import type { InspectorReport } from "./types";
@@ -449,12 +452,12 @@ export function mountPlayer(page: HTMLElement): PlayerHandle {
   }
   playBtn.addEventListener("click", togglePlay);
   stopBtn.addEventListener("click", () => player.stop());
-  nextBtn.addEventListener("click", () => {
+  function doNext(): void {
     const n = nextIndexValue();
     if (n < 0) setStatus("No next track in the playlist.", "error");
     else void playIndex(n);
-  });
-  prevBtn.addEventListener("click", () => {
+  }
+  function doPrev(): void {
     if (player.isLoaded && player.getCurrentTime() > 3) {
       player.seek(0);
       return;
@@ -462,7 +465,9 @@ export function mountPlayer(page: HTMLElement): PlayerHandle {
     const p = prevIndexValue();
     if (p < 0) setStatus("No previous track in the playlist.", "error");
     else void playIndex(p);
-  });
+  }
+  nextBtn.addEventListener("click", doNext);
+  prevBtn.addEventListener("click", doPrev);
 
   // Keyboard shortcuts (Player tab only; ignored while typing in fields).
   document.addEventListener("keydown", (e) => {
@@ -741,6 +746,26 @@ export function mountPlayer(page: HTMLElement): PlayerHandle {
     inspectBox.appendChild(sumCard);
   }
 
+  // ---- OS media session (tray / SMTC / media keys) reporting ----
+  let lastMediaReportMs = 0;
+  let lastMediaPlaying: boolean | null = null;
+  function reportMediaState(force = false): void {
+    const playing = player.isPlaying;
+    const now = performance.now();
+    if (!force && playing === lastMediaPlaying && now - lastMediaReportMs < 1000) return;
+    lastMediaReportMs = now;
+    lastMediaPlaying = playing;
+    void setMediaState({
+      playing,
+      title: tags?.title || baseName(currentPath),
+      artist: tags?.artist ?? "",
+      album: tags?.album ?? "",
+      position: player.isLoaded ? player.getCurrentTime() : 0,
+      duration: player.isLoaded ? player.getDuration() : 0,
+      rate: rateState,
+    }).catch(() => undefined);
+  }
+
   // ---- DPCMPlayer callbacks ----
   player.onLoad = (_meta: unknown, _duration: number, jsTags: JsTags | null) => {
     tags = jsTags;
@@ -761,6 +786,7 @@ export function mountPlayer(page: HTMLElement): PlayerHandle {
       "ok",
     );
     if (currentBytes) computePeaks(currentBytes);
+    reportMediaState(true);
   };
   player.onTimeUpdate = (t: Telemetry) => {
     const dur = player.getDuration();
@@ -775,15 +801,19 @@ export function mountPlayer(page: HTMLElement): PlayerHandle {
       `telemetry: ${t.activeSampleRate} Hz · ${FORMAT_NAMES[t.frameFormatId] ?? t.frameFormatId} · ` +
       `${CHANNEL_NAMES[t.channelMode] ?? t.channelMode} · ${t.instantKbps.toFixed(1)} kbps · ` +
       `buffer ${t.bufferHealthSamples} smp · recovered ${t.recoveredFrames}f · skipped ${t.skippedCorruptedBytes}B`;
+    reportMediaState();
   };
   player.onPlay = () => {
     playBtn.textContent = "❚❚ Pause";
+    reportMediaState(true);
   };
   player.onPause = () => {
     playBtn.textContent = "▶ Play";
+    reportMediaState(true);
   };
   player.onEnded = () => {
     playBtn.textContent = "▶ Play";
+    reportMediaState(true);
     if (loopChk.checked) {
       // Repeat current track. With a negative rate "ended" also fires at
       // the stream start; seek(0) then restarts reverse from sample 0,
@@ -802,6 +832,21 @@ export function mountPlayer(page: HTMLElement): PlayerHandle {
     infoLine.textContent = `⚠ ${msg}`;
     setStatus(`DPCMPlayer: ${msg}`, "error");
   };
+
+  // ---- OS media commands (tray menu / SMTC buttons / media keys) ----
+  void onMediaCommand((action) => {
+    if (action === "toggle") togglePlay();
+    else if (action === "play") {
+      if (player.isLoaded && !player.isPlaying) void player.play();
+    } else if (action === "pause") {
+      if (player.isPlaying) player.pause();
+    } else if (action === "stop") player.stop();
+    else if (action === "next") doNext();
+    else if (action === "previous") doPrev();
+  }).catch(() => undefined);
+  void onMediaSeek((seconds) => {
+    if (player.isLoaded && Number.isFinite(seconds)) player.seek(seconds);
+  }).catch(() => undefined);
 
   async function load(path: string, autoPlay = false): Promise<void> {
     // Synchronous resume while still inside the user's click activation —

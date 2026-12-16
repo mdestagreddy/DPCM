@@ -140,7 +140,7 @@ artifacts go to `<repo>/.cache/dpcm-web/target`, **not** `src-tauri/target`
 Rebuild everything / clean remnants (wraps the steps above: FFmpeg
 configure+make+`copy_deps.py` → `dist/`, native gcc build → `dist/dpcm.exe`,
 Tauri installers collected to `dist-installers/<os>-<arch>/` and copied flat
-into both `ui/web-app/installers/` and `ui/web-app/installer/`):
+into `ui/web-app/dist-installers/`.
 
 ```bash
 python build_all.py            # all steps (--only/--skip-*, --jobs N)
@@ -334,7 +334,15 @@ JS semantics that must be replicated exactly in C:
     joining it when the decode loop hits EOF kills keyboard control for
     the buffered tail (up to a ring-capacity of audio) and hangs forever
     if the consumer is paused at that moment, because the resume
-    keypress then has no reader (this shipped once).
+    keypress then has no reader (this shipped once). The Tauri Player
+    tab mirrors the same state into the OS media session
+    (`src-tauri/src/media.rs`: tray menu, Windows SMTC via
+    `ISystemMediaTransportControlsInterop::GetForWindow`,
+    `tauri-plugin-global-shortcut` media keys) through the
+    `set_media_state` command; OS button presses return as
+    `media-command`/`media-seek` events. Keep all of it best-effort
+    (log & skip on failure — startup must never depend on SMTC/tray/
+    shortcut registration succeeding).
 
 ## Code conventions
 
@@ -367,6 +375,8 @@ JS semantics that must be replicated exactly in C:
   particular — prefer a native ARM64 host). The Player tab decodes via the
   JS AudioWorklet player (whole-file, `maxDurationSec` 7200); file
   encode/decode in the app always go through the native core.
+  Installer artifacts end up in `dist-installers/<os>-<arch>/`, colleted
+  flat into `ui/web-app/dist-installers/`.
 - Negative `playbackRate` limits: the native player reverses only within
   the retained ring window (RING_FRAMES samples behind the cursor; past
   it the output stays silent until the rate is positive again), the

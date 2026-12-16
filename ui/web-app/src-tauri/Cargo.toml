@@ -15,9 +15,16 @@ cc = "1"
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
-tauri = { version = "2", features = ["protocol-asset"] }
+tauri = { version = "2", features = ["protocol-asset", "tray-icon"] }
 tauri-plugin-dialog = "2"
+tauri-plugin-global-shortcut = "2"
 tauri-plugin-single-instance = "2"
+
+[target.'cfg(windows)'.dependencies]
+# System media transport controls (OS media session: taskbar/volume
+# flyout transport buttons + hardware media keys). Version pinned to the
+# windows crate already resolved for Tauri/wry so HWND types unify.
+windows = { version = "0.62", features = ["Media_Playback", "Win32_System_WinRT", "Win32_Foundation", "Foundation"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 libc = "0.2"
