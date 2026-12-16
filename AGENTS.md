@@ -7,8 +7,8 @@ adpcm3, adpcm4, uint8, int16, int24, int32, float32, and mdct — and includes
 features not found in popular codecs.
 
 This repo ports that codec from `javascript/dpcm.js`
-(9,642 lines: encoder, decoder, MDCT + psychoacoustics, range coder,
-metadata) to **FFmpeg** as a native codec/format inside the FFmpeg master
+(~9,900 lines: encoder, decoder, MDCT + psychoacoustics, range coder,
+metadata, player) to **FFmpeg** as a native codec/format inside the FFmpeg master
 checkout in `ffmpeg/`, plus a standalone C port (no FFmpeg) in `native/`
 and a Tauri desktop app in `ui/web-app/` ("DPCM Studio") whose Rust backend
 FFI-links the native core (the Player tab additionally runs the original
@@ -39,6 +39,7 @@ port, not upstream FFmpeg (see "Updating FFmpeg upstream").
 | `ui/web-app/` | Tauri desktop app "DPCM Studio": Vite/TS frontend (`src/`, tabs mirroring the JS classes) + Rust backend (`src-tauri/src/`: `ffi.rs`/`core.rs`/`commands.rs`) statically linking the native C core via `cc`; `public/dpcm.js` is a vendored copy of the JS original for the Player tab; `build_web_app.py` builds installers per OS/arch |
 | `.cache/dpcm-web/` | Cargo `target-dir` for `ui/web-app` (redirected outside the app folder by `ui/web-app/.cargo/config.toml` — generated, deletable via `npm run clean` in `ui/web-app/`) |
 | `tests/` | Verification harness + reference vectors (`ref/`, generated — never edit by hand, regenerate from JS) |
+| `build_all.py`, `clean_build.py`, `patch_ffmpeg.py` | Root orchestration: rebuild everything (FFmpeg + native + Tauri installers) / delete build remnants / apply the port to a fresh FFmpeg tree |
 
 Filenames are deliberately `dynpcm*` because `libavcodec/dpcm.c` already
 belongs to another game DPCM codec. The exposed codec/format name stays
@@ -54,8 +55,12 @@ In `native/` the counterparts are named `dpcm_enc.c`, `dpcm_dec.c`,
 `player.c` for the WinMM/ALSA/CoreAudio player, `main.c` for the CLI); the
 DSP core (`dynpcm_mdct.c`, `dynpcm_common.c`) is copied from the FFmpeg
 port with `libavutil` dependencies replaced by shims in `dpcm.h`
-(threading is a small custom abstraction: pthread on MinGW/POSIX,
-Win32 threads on MSVC).
+    (threading is a small custom abstraction: pthread on MinGW/POSIX,
+    Win32 threads on MSVC). Player keyboard handling runs on its own
+    thread (`keyboard_thread`: Space/K/P, arrows seek, [/] rate, etc. —
+    see invariant 17) so shortcuts stay responsive while the decode loop
+    blocks on a full ring; `ring_push` waits with a 50 ms timeout and
+    returns 2 when a seek is pending (caller discards the chunk rest).
 `DPCMPlayer`, `DPCMInspector`, `DPCMLrcHelper` are **not** ported to C
 (browser UI; their ffmpeg counterparts are ffplay/ffprobe and the metadata
 mapping) — but the Tauri app's Player tab runs the original JS classes
@@ -132,6 +137,23 @@ artifacts go to `<repo>/.cache/dpcm-web/target`, **not** `src-tauri/target`
 `ui/web-app/.github/workflows/build.yml` (copy to the repo-root
 `.github/workflows/` when building from the monorepo root).
 
+Rebuild everything / clean remnants (wraps the steps above: FFmpeg
+configure+make+`copy_deps.py` → `dist/`, native gcc build → `dist/dpcm.exe`,
+Tauri installers collected to `dist-installers/<os>-<arch>/` and copied flat
+into both `ui/web-app/installers/` and `ui/web-app/installer/`):
+
+```bash
+python build_all.py            # all steps (--only/--skip-*, --jobs N)
+python build_all.py --only native
+python clean_build.py          # delete build remnants (--dry-run to preview)
+```
+
+`clean_build.py` removes only intermediates — the `ffbuild/` build tree
+(keeping `configure_full.sh` + `copy_deps.py`), the Cargo cache, frontend
+`dist/`, native outputs, `tests/work/` contents and `__pycache__` dirs. It
+never touches sources, `dist/` binaries, the installer folders or
+`node_modules/`.
+
 ## Updating FFmpeg upstream
 
 **Never commit or push to the FFmpeg upstream remote** (`origin` =
@@ -164,7 +186,12 @@ python native/verify_native.py    # native tool: 14 encodes byte-identical (incl
 cargo test --manifest-path ui/web-app/src-tauri/Cargo.toml
                                   # Tauri backend: 6 tests (roundtrip + metadata patch,
                                   # byte-compare vs native CLI when native/dpcm.exe present,
-                                  # MDCT smoke, cancel, format_summary carry, argv parsing)
+                                  # MDCT smoke, cancel, format_summary carry, argv parsing;
+                                  # run from ui/web-app/ so .cargo/config.toml applies.
+                                  # On this toolchain the lib test link can fail with
+                                  # ld "export ordinal too large" (pre-existing, unrelated
+                                  # to codec changes) — workaround for tests only:
+                                  # RUSTFLAGS="-C link-arg=-Wl,--exclude-all-symbols")
 node tests/gen_ref.js             # regenerate tests/ref/ (only when JS changed)
 node tests/gen_meta_ref.js        # regenerate metadata references
 ```
@@ -279,6 +306,35 @@ JS semantics that must be replicated exactly in C:
     the **total** to milliseconds before splitting mins/secs
     (`fmtDurationLong`, Rust `format_summary`, JS `formatSummary`) —
     rounding only the remainder prints `:60.000` for exact-minute durations.
+    The Player-tab playlist (`ui/web-app/src/player.ts`) persists paths,
+    index, shuffle/repeat-all and volume/rate in localStorage
+    (`dpcm-studio-*` keys); dropping multiple `.dpcm` files adds all of
+    them (the first also seeds Decode/Metadata/Inspector), `load()`
+    registers its path in the playlist, and `onEnded` advances via
+    `nextIndexValue()` unless the loop checkbox (repeat-current, forward
+    rates only) is set.
+17. **Playback output stage (all players)**: signed varispeed + linear
+    gain are applied *after* decode, never inside it — JS worklet
+    `process()` (absolute fractional cursor; history window of 2^18
+    consumed samples behind the ring read head; file mode seeks the
+    decoder back and refills when reversing past the window, and a fresh
+    load with rate < 0 starts at the track end), FFmpeg decoder options
+    `-playback_rate`/`-volume` in `dec_receive_frame` (defaults 1.0/1.0
+    bypass the stage entirely, keeping output byte-identical; rate < 0
+    buffers the whole stream and emits it reversed at EOF), and native
+    `ring_pop_playback` (absolute cursor over the ring; reverse limited
+    to the retained window). Sanitizers are identical everywhere: rate
+    is a float clamped to [-16, 16] (0/NaN → 1.0), volume is linear
+    0..unlimited (NaN → 1.0, negative → 0, +Inf → 1e9); interpolation is
+    linear between neighbouring source samples in `double`, gain is
+    applied pre-store through a finite guard. In native `DPCMPlayOptions`
+    `volume < 0` is the unset sentinel (default 1.0) so an explicit
+    CLI `--volume 0` stays a mute. **Keyboard-thread lifecycle**: the
+    kb thread must be joined only *after* the audio consumer finishes —
+    joining it when the decode loop hits EOF kills keyboard control for
+    the buffered tail (up to a ring-capacity of audio) and hangs forever
+    if the consumer is paused at that moment, because the resume
+    keypress then has no reader (this shipped once).
 
 ## Code conventions
 
@@ -311,3 +367,12 @@ JS semantics that must be replicated exactly in C:
   particular — prefer a native ARM64 host). The Player tab decodes via the
   JS AudioWorklet player (whole-file, `maxDurationSec` 7200); file
   encode/decode in the app always go through the native core.
+- Negative `playbackRate` limits: the native player reverses only within
+  the retained ring window (RING_FRAMES samples behind the cursor; past
+  it the output stays silent until the rate is positive again), the
+  FFmpeg decoder buffers the entire stream before emitting it reversed
+  at EOF (memory grows with the input; decode-to-file semantics), and
+  JS stream mode reverses only within the buffered history (file mode
+  seeks back, so full-file reverse works there). Native arrow-key seeks
+  are relative to the decode cursor, so they land within a ring-buffer
+  of the heard position rather than sample-exact at the speakers.

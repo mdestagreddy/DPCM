@@ -102,7 +102,7 @@ Semua opsi encoder JS tersedia sebagai opsi codec ffmpeg:
 | `-encoder_tag` | maks 14 karakter | Default **`DPCM v1.1`** (khusus ffmpeg); file JS memakai `DPCM-JS v1.1`. Stream-copy mempertahankan tag sumber |
 | `-use_avtx` | `0` scalar, `1` AVTX float FFT, `2` AVTX double FFT | Akselerasi inti MDCT via `av_tx_init` FFmpeg (default `1`). Mode AVTX berbeda dari referensi JS pada level ulp terakhir (decode maks ~2e-07, encode MDCT kadang beda beberapa byte); gunakan `0` untuk output **bit-exact** terhadap JS |
 
-Decoder mendukung `-suppress_noise 0/1` (default 1, sama seperti `suppressNoise` JS) dan `-use_avtx` yang sama.
+Decoder mendukung `-suppress_noise 0/1` (default 1, sama seperti `suppressNoise` JS) dan `-use_avtx` yang sama, plus opsi playback yang diterapkan di tahap output decoder (setelah decode bit-exact): `-playback_rate` float bertanda yang di-clamp ke `[-16, 16]` (negatif = reverse; rate negatif mem-buffer seluruh stream lalu memancarkannya terbalik saat EOF) dan `-volume` gain linear `0..tak terbatas`. Default keduanya `1.0` dan melewatkan tahap ini sepenuhnya, sehingga output default tetap byte-identical dengan decoder JS.
 
 ### Metadata
 
@@ -183,6 +183,16 @@ dokumentasi HTML, tidak memengaruhi binary. Library yang gagal deteksi
 (mis. `libplacebo`, `vulkan`, `libvmaf`, `librist`, `libzmq`, `vid.stab`)
 dapat dilepas dari daftar `--enable-*`-nya; sisanya tetap ter-build.
 
+Build ulang semuanya (FFmpeg → `dist/`, tool native → `dist/dpcm.exe`,
+installer Tauri → `ui/web-app/installers/` dan `ui/web-app/installer/`)
+cukup dengan satu skrip, dan sisa build dibersihkan oleh skrip pasangannya:
+
+```bash
+python build_all.py                    # semua tahap (--only/--skip-*, --jobs N)
+python build_all.py --only native
+python clean_build.py                  # hapus sisa build (--dry-run untuk pratinjau)
+```
+
 Bila FFmpeg upstream merilis commit baru, pembaruan dilakukan dengan
 mengambil basis baru lalu menjalankan `python patch_ffmpeg.py` dan build
 ulang — port selalu disimpan sebagai perubahan lokal di repo ini dan
@@ -244,6 +254,13 @@ Referensi dibuat oleh `tests/gen_ref.js` / `tests/gen_meta_ref.js` dari
   decode penuh JS pada irisan tersebut.
 - Tag encoder sengaja berbeda: ffmpeg menulis `DPCM v1.1`, JS menulis
   `DPCM-JS v1.1` — dapat diubah dengan `-encoder_tag`.
+- Batasan `playbackRate` negatif: player native memutar mundur hanya di
+  dalam jendela ring buffer yang tertahan (hingga 2^18 sampel di belakang
+  posisi saat ini; di luar itu output diam sampai rate positif lagi),
+  decoder FFmpeg mem-buffer seluruh stream sebelum memancarkannya
+  terbalik saat EOF, dan mode stream JS memutar mundur hanya di dalam
+  riwayat yang ter-buffer (mode file JS seek kembali sehingga reverse
+  satu file penuh bekerja).
 
 ## Implementasi native standalone
 
@@ -252,6 +269,14 @@ Di [`native/`](native/) ada porting mandiri yang sama dalam C biasa
 build dengan `make` saja, dan terverifikasi byte-identical terhadap
 referensi JS (jalur scalar selalu bit-exact; tidak ada AVTX di versi native).
 Tag encoder default native sama seperti port FFmpeg: `DPCM v1.1`.
+
+Pemutar `play` mendukung `--volume` (gain linear 0..tak terbatas, `0` =
+mute) dan `--playback-rate` (varispeed float bertanda [-16,16], negatif =
+reverse) yang diterapkan di jalur konsumen ring buffer, serta kontrol
+keyboard lengkap saat bermain (thread khusus): Space/K/P pause, Q/Esc
+quit, ↑/↓ atau +/− volume, ←/→ seek ±10 dtk, PgUp/PgDn ±60 dtk, `[`/`]`
+rate, R rate=1, 0 volume=1, M mute, L loop, H/? bantuan — tabel lengkapnya
+di [`native/README.md`](native/README.md).
 
 ```bash
 make -C native                 # menghasilkan native/dpcm(.exe)

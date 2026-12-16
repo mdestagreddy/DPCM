@@ -102,7 +102,7 @@ All JS encoder options are exposed as ffmpeg codec options:
 | `-encoder_tag` | max 14 chars | Default **`DPCM v1.1`** (ffmpeg-specific); JS files use `DPCM-JS v1.1`. Stream copy preserves the source tag |
 | `-use_avtx` | `0` scalar, `1` AVTX float FFT, `2` AVTX double FFT | MDCT-core acceleration via FFmpeg `av_tx_init` (default `1`). AVTX modes differ from the JS reference at the last-ulp level (decode max ~2e-07, MDCT encodes sometimes differ by a few bytes); use `0` for **bit-exact** JS-compatible output |
 
-The decoder supports `-suppress_noise 0/1` (default 1, same as JS `suppressNoise`) and the same `-use_avtx`.
+The decoder supports `-suppress_noise 0/1` (default 1, same as JS `suppressNoise`) and the same `-use_avtx`, plus playback options applied in the decoder output stage (after the bit-exact decode): `-playback_rate`, a signed float clamped to `[-16, 16]` (negative = reverse; a negative rate buffers the whole stream and emits it reversed at EOF), and `-volume`, a linear gain `0..unlimited`. Both default to `1.0` and bypass the stage entirely, so default output stays byte-identical to the JS decoder.
 
 ### Metadata
 
@@ -184,6 +184,16 @@ documentation; it does not affect the binaries. Libraries that fail
 detection (`libplacebo`, `vulkan`, `libvmaf`, `librist`, `libzmq`, `vid.stab`)
 can be dropped from the `--enable-*` list; everything else still builds.
 
+Rebuild everything (FFmpeg → `dist/`, native tool → `dist/dpcm.exe`,
+Tauri installers → `ui/web-app/installers/` and `ui/web-app/installer/`)
+with one script, and remove build remnants with its companion:
+
+```bash
+python build_all.py                    # all steps (--only/--skip-*, --jobs N)
+python build_all.py --only native
+python clean_build.py                  # delete build remnants (--dry-run to preview)
+```
+
 When upstream FFmpeg moves, update by taking the new base, running
 `python patch_ffmpeg.py`, and rebuilding — the port always lives as local
 changes in this repository and is **never committed/pushed to FFmpeg
@@ -244,14 +254,28 @@ from `javascript/dpcm.js` and stored in `tests/ref/` (test signals at
   from a seek point reproduces the corresponding slice of a full JS decode.
 - The encoder tag deliberately differs: ffmpeg writes `DPCM v1.1`, JS writes
   `DPCM-JS v1.1` — override with `-encoder_tag`.
+- Negative `playbackRate` limits: the native player reverses only within
+  the retained ring-buffer window (up to 2^18 samples behind the current
+  position; past it the output stays silent until the rate is positive
+  again), the FFmpeg decoder buffers the entire stream before emitting
+  it reversed at EOF, and JS stream mode reverses only within the
+  buffered history (JS file mode seeks back, so full-file reverse works).
 
 ## Standalone native implementation
 
 [`native/`](native/) contains the same port as plain C (no FFmpeg
-dependency): a library plus the `dpcm` CLI tool (`enc`/`dec`/`info`),
+dependency): a library plus the `dpcm` CLI tool (`enc`/`dec`/`play`/`info`),
 built with just `make`, verified byte-identical against the JS references
 (the scalar path is always bit-exact; there is no AVTX in the native port).
 The native encoder-tag default is `DPCM v1.1`, same as the FFmpeg port.
+
+The `play` command supports `--volume` (linear gain 0..unlimited, `0` =
+mute) and `--playback-rate` (signed varispeed float in [-16,16], negative
+= reverse) applied in the ring-buffer consumer path, plus full keyboard
+control while playing (dedicated thread): Space/K/P pause, Q/Esc quit,
+Up/Down or +/- volume, Left/Right seek ±10s, PgUp/PgDn ±60s, `[`/`]` rate,
+R rate=1, 0 volume=1, M mute, L loop, H/? help — see the full table in
+[`native/README.md`](native/README.md).
 
 ```bash
 make -C native                 # produces native/dpcm(.exe)
