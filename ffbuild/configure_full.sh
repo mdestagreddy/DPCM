@@ -1,0 +1,39 @@
+#!/bin/bash
+cd /c/ffbuild || exit 1
+/c/ffsrc/configure \
+  --prefix=/c/ffbuild/install \
+  --disable-doc \
+  --enable-gpl \
+  --enable-ffplay \
+  --enable-sdl2 \
+  --enable-libx264 \
+  --enable-libx265 \
+  --enable-libvpx \
+  --enable-libdav1d \
+  --enable-libaom \
+  --enable-librav1e \
+  --enable-libsvtav1 \
+  --enable-libopus \
+  --enable-libmp3lame \
+  --enable-libvorbis \
+  --enable-libtheora \
+  --enable-libwebp \
+  --enable-libopenjpeg \
+  --enable-libass \
+  --enable-libfreetype \
+  --enable-libfontconfig \
+  --enable-libfribidi \
+  --enable-libsrt \
+  --enable-libssh \
+  --enable-libbluray \
+  --enable-gnutls \
+  --enable-libxml2 \
+  --enable-zlib \
+  --enable-lzma \
+  --enable-bzlib \
+  --enable-iconv \
+  --enable-libopenh264 \
+  --enable-libgsm \
+  --enable-libsnappy \
+  > /tmp/conf.log 2>&1
+echo CONF:$?

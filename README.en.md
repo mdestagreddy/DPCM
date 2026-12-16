@@ -139,11 +139,15 @@ Packages that are unavailable are skipped/rejected by configure according to
 their flags.
 
 Build in a path without spaces (FFmpeg makefiles are space-sensitive).
-On Windows, use a junction:
+`ffsrc` (a junction to `ffmpeg/`) and `ffbuild/` live inside this repo;
+junctions `C:\ffsrc` and `C:\ffbuild` outside the repo point into them as
+space-free access paths for the build:
 
 ```powershell
-New-Item -ItemType Junction -Path C:\ffsrc -Target .\ffmpeg
-mkdir C:\ffbuild
+New-Item -ItemType Junction -Path .\ffsrc -Target .\ffmpeg
+New-Item -ItemType Junction -Path C:\ffsrc -Target .\ffsrc
+mkdir .\ffbuild
+New-Item -ItemType Junction -Path C:\ffbuild -Target .\ffbuild
 ```
 
 Then, in an MSYS2 **MINGW64** shell:

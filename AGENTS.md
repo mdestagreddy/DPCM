@@ -67,12 +67,11 @@ Inspector/Metadata tabs use Rust mirrors of `DPCMInspector.inspect()` /
 
 Toolchain: MSYS2 MinGW64 (`C:\msys64`). The project path contains spaces
 (`Project Coding`) which breaks FFmpeg makefiles, so the build runs through
-a space-free junction:
-
-```
-C:\ffsrc   -> D:\Project Coding\DPCM\ffmpeg   (junction)
-C:\ffbuild -> build directory (out-of-tree)
-```
+space-free junctions. Both canonical locations live inside this repo:
+`ffsrc` (junction → `ffmpeg/`) and `ffbuild/` (out-of-tree build dir,
+gitignored except its two helper scripts). For space-free access paths,
+junctions `C:\ffsrc` → `ffsrc` and `C:\ffbuild` → `ffbuild` point into them;
+builds/tests should use the `C:\` paths (e.g. `/c/ffsrc/configure` in MSYS2).
 
 Full configure (autodetect + GPL for x264/x265 + ffplay/SDL2 + every
 installed `--enable-lib*`) — the exact script is

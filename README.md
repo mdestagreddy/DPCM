@@ -140,8 +140,13 @@ Disarankan build di direktori tanpa spasi pada path (makefile FFmpeg sensitif
 terhadap spasi). Contoh di Windows memakai junction:
 
 ```powershell
-New-Item -ItemType Junction -Path C:\ffsrc -Target .\ffmpeg
-mkdir C:\ffbuild
+# `ffsrc` (junction ke ffmpeg/) dan `ffbuild/` tinggal di dalam repo ini;
+# junction C:\ffsrc dan C:\ffbuild di luar repo menunjuk ke keduanya
+# sebagai jalan pintas bebas spasi untuk build.
+New-Item -ItemType Junction -Path .\ffsrc -Target .\ffmpeg
+New-Item -ItemType Junction -Path C:\ffsrc -Target .\ffsrc
+mkdir .\ffbuild
+New-Item -ItemType Junction -Path C:\ffbuild -Target .\ffbuild
 ```
 
 Lalu di shell **MINGW64** MSYS2:

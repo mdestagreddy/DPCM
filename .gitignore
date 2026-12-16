@@ -2,6 +2,14 @@
 # patch_ffmpeg.py and patches/ffmpeg-dpcm.patch)
 /ffmpeg/
 
+# Space-free build shims: ffsrc is a junction to ffmpeg/; ffbuild holds the
+# out-of-tree build (only the two helper scripts are tracked). The C:\ffsrc
+# and C:\ffbuild junctions outside the repo point into these.
+/ffsrc/
+/ffbuild/*
+!/ffbuild/configure_full.sh
+!/ffbuild/copy_deps.py
+
 # Built binaries (rebuilt via configure_full.sh / build_native.py)
 /dist/
 /native/build/
