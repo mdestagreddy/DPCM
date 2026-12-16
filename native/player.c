@@ -731,11 +731,12 @@ static int winmm_consumer(void *arg)
                 MMTIME mt;
                 mt.wType = TIME_BYTES;
                 for (;;) {
+                    if (c->base.ring->stop || g_quit) break;
+                    if (g_paused) { sleep_ms(10); continue; }
                     if (waveOutGetPosition(c->hwo, &mt, sizeof(mt)) != MMSYSERR_NOERROR)
                         break;
                     if ((int64_t)mt.u.cb >= c->total_written)
                         break;
-                    if (c->base.ring->stop || g_quit) break;
                     sleep_ms(10);
                 }
                 break;
@@ -1136,12 +1137,6 @@ int dpcm_player_play_file(FILE *in, const DPCMPlayOptions *opts)
             decoded_pos += samples;
         }
     }
-    if (kb_started) {
-        g_kb_stop = 1;
-        my_thr_join(&kb_thr);
-        kb_started = 0;
-    }
-    keys_restore();
     ring_set_eof(&ring);
 
 #if defined(__APPLE__)
@@ -1164,6 +1159,18 @@ int dpcm_player_play_file(FILE *in, const DPCMPlayOptions *opts)
 #endif
     }
 #endif
+    /* Stop the keyboard thread only after the consumer has finished.
+       Decode EOF arrives up to a ring-capacity of audio before the
+       consumer drains, so joining the kb thread at decode EOF would
+       kill keyboard control for the whole buffered tail — and if the
+       consumer happened to be paused at that moment, the join above
+       would block forever with no way to resume (silent hang). */
+    if (kb_started) {
+        g_kb_stop = 1;
+        my_thr_join(&kb_thr);
+        kb_started = 0;
+    }
+    keys_restore();
     if (g_quit && result == 0)
         result = 1;
 done:

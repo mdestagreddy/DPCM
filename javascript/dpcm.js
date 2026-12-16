@@ -15,6 +15,7 @@
  *  - ID3v2.4-Style UTF-8 Metadata Container (TIT2, TPE1, TALB, APIC Cover Art, USLT/SYLT Lyrics, CHAP, RVA2, TXXX, etc.) & .lrc Parser/Exporter (DPCMLrcHelper)
  *  - Direct In-Place .dpcm Metadata Read / Write / Patch / Strip Without Re-Encoding Audio
  *  - Corrupt Frame Auto-Resync Scanner, Per-Frame CRC16, NaN/Inf Sanitization & Underrun Fade-Out
+ *  - AudioWorklet Player with In-Process Playback Control (Signed Varispeed playbackRate Float Clamped to [-16, 16] with Reverse Playback via History Window & Seek-Back Refill, Linear Volume Gain 0..Unlimited Applied Directly in process())
  *  - Zero-Allocation Hot-Loop Architecture (ES6+ / Node.js / AudioWorklet Compatible)
  */
 
