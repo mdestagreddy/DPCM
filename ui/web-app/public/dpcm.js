@@ -8750,12 +8750,44 @@ class DPCMInspector {
 // ============================================================================
 // 4. DPCM PLAYER (AudioWorklet with Underrun Fade-Out, Corrupt Resilience & Tags)
 // ============================================================================
+// Playback volume / rate sanitizers. These are also interpolated into the
+// worklet source below (the worklet cannot see this scope), so keep them
+// free of external references. Volume is a linear gain with NO ceiling:
+// any finite value >= 0 is accepted (0 = silent). Only NaN (ignored, falls
+// back to 1.0) and +Infinity are remapped, the latter to a huge finite
+// gain so sample arithmetic stays finite. Playback rate is a signed
+// float clamped to [-16, 16] (negative = reverse).
+function sanitizePlayerVolume(v) {
+  const n = Number(v);
+  if (Number.isNaN(n)) return 1.0;
+  if (n < 0) return 0;
+  return Number.isFinite(n) ? n : 1e9;
+}
+function sanitizePlayerRate(v) {
+  // Signed varispeed float (negative = reverse playback), clamped to
+  // [-16, 16] to bound the interpolation work per quantum. Rate 0 is
+  // invalid (no direction of travel) and falls back to 1.0; out-of-range
+  // values clamp (including +/-Infinity).
+  const n = Number(v);
+  if (Number.isNaN(n) || n === 0) return 1.0;
+  if (n > 16) return 16;
+  if (n < -16) return -16;
+  return n;
+}
+function applyPlayerGain(sample, gain) {
+  const g = sample * gain;
+  if (Number.isFinite(g)) return g;
+  if (sample === 0 || gain === 0) return 0;
+  return sample > 0 ? 1e30 : -1e30;
+}
+
 class DPCMPlayer {
   constructor(options = {}) {
     this.externalContext = options.audioContext || null;
     this.ctx = options.audioContext || null;
     this.maxDurationSec = options.maxDurationSec || 600;
-    this.initialVolume = options.volume ?? 1.0;
+    this.initialVolume = sanitizePlayerVolume(options.volume ?? 1.0);
+    this.playbackRate = sanitizePlayerRate(options.playbackRate ?? 1.0);
     this.suppressNoise = options.suppressNoise ?? true;
 
     this.workletNode = null;
@@ -8785,6 +8817,8 @@ class DPCMPlayer {
       bufferHealthSamples: 0,
       recoveredFrames: 0,
       skippedCorruptedBytes: 0,
+      playbackRate: this.playbackRate,
+      volume: this.initialVolume,
     };
 
     this.onLoad = null;
@@ -8880,6 +8914,10 @@ class DPCMPlayer {
 
       ${DPCMDecoder.toString()}
 
+      ${sanitizePlayerVolume.toString()}
+      ${sanitizePlayerRate.toString()}
+      ${applyPlayerGain.toString()}
+
       class DPCMWorkletProcessor extends AudioWorkletProcessor {
         constructor(options) {
           super();
@@ -8891,6 +8929,24 @@ class DPCMPlayer {
             defaultSampleRate: sampleRate,
             suppressNoise: opts.suppressNoise ?? true,
           });
+
+          // Playback gain / varispeed, applied inside process() below.
+          this.volume = sanitizePlayerVolume(opts.volume ?? 1.0);
+          this.playbackRate = sanitizePlayerRate(opts.playbackRate ?? 1.0);
+          // Absolute source-sample position of the next output sample
+          // (fractional) and of the ring read head (this._ringBaseAbs).
+          this._posAbs = 0;
+          this._ringBaseAbs = 0;
+          // History of already-consumed source samples (absolute-indexed,
+          // circular), so a negative playback rate can read backwards
+          // behind the ring read head. Bounded to 2^18 samples.
+          this._histSize = 1 << 18;
+          this._histMask = this._histSize - 1;
+          this._histL = new Float32Array(this._histSize);
+          this._histR = new Float32Array(this._histSize);
+          this._histBaseAbs = 0;  // absolute index of oldest retained sample
+          this._histCount = 0;
+          this._fetchOut = [0, 0];
 
           this.ringSize = 65536;
           this.maxRingSize = 262144;
@@ -8937,6 +8993,8 @@ class DPCMPlayer {
             bufferHealthSamples: 0,
             recoveredFrames: 0,
             skippedCorruptedBytes: 0,
+            playbackRate: this.playbackRate,
+            volume: this.volume,
           };
 
           this.port.onmessage = (e) => this._handleMessage(e.data);
@@ -8966,11 +9024,18 @@ class DPCMPlayer {
             this.ended = false;
             this.streamEnded = false;
             this.playing = Boolean(msg.autoPlay);
+            if (msg.volume !== undefined) this.volume = sanitizePlayerVolume(msg.volume);
+            if (msg.playbackRate !== undefined) this.playbackRate = sanitizePlayerRate(msg.playbackRate);
 
             const rateScale = this.headerInfo.baseSampleRate > 0
             ? (sampleRate / this.headerInfo.baseSampleRate)
             : 1;
             this._fillRingBuffer(0);
+            if (this.playbackRate < 0) {
+              // Reverse playback of a freshly loaded track starts at its end.
+              const total = Math.round(this.decoder.totalIndexedOutputSamples * rateScale);
+              if (total > 0) this._seekInternal(total - 1, false);
+            }
             this.port.postMessage({
               type: 'ready',
               totalSamples: Math.round(this.decoder.totalIndexedOutputSamples * rateScale),
@@ -8991,6 +9056,8 @@ class DPCMPlayer {
             this.ended = false;
             this.streamEnded = false;
             this.playing = Boolean(msg.autoPlay);
+            if (msg.volume !== undefined) this.volume = sanitizePlayerVolume(msg.volume);
+            if (msg.playbackRate !== undefined) this.playbackRate = sanitizePlayerRate(msg.playbackRate);
 
             this.port.postMessage({
               type: 'ready',
@@ -9044,6 +9111,10 @@ class DPCMPlayer {
             }
           } else if (msg.type === 'setSuppressNoise') {
             this.decoder.setSuppressNoise(msg.suppressNoise);
+          } else if (msg.type === 'setVolume') {
+            this.volume = sanitizePlayerVolume(msg.volume);
+          } else if (msg.type === 'setPlaybackRate') {
+            this.playbackRate = sanitizePlayerRate(msg.playbackRate);
           }
         }
 
@@ -9052,6 +9123,61 @@ class DPCMPlayer {
           this.ringWriteIdx = 0;
           this.ringAvailable = 0;
           this.isBuffering = true;
+          this._posAbs = 0;
+          this._ringBaseAbs = 0;
+          this._histBaseAbs = 0;
+          this._histCount = 0;
+        }
+
+        // Record one source sample (absolute index abs) in the history
+        // window used for reverse playback. Slots are abs & histMask.
+        _storeHistory(abs, l, r) {
+          const slot = abs & this._histMask;
+          this._histL[slot] = l;
+          this._histR[slot] = r;
+          if (this._histCount === 0) {
+            this._histBaseAbs = abs;
+            this._histCount = 1;
+            return;
+          }
+          const endAbs = this._histBaseAbs + this._histCount;
+          if (abs < this._histBaseAbs || abs > endAbs) {
+            // Discontinuity (e.g. after a seek): restart the window.
+            this._histBaseAbs = abs;
+            this._histCount = 1;
+          } else if (abs === endAbs) {
+            this._histCount++;
+            if (this._histCount > this._histSize) {
+              this._histBaseAbs++;
+              this._histCount = this._histSize;
+            }
+          }
+          // abs inside the window: slot overwritten, window unchanged.
+        }
+
+        // Fetch source sample at absolute index abs into this._fetchOut.
+        // Searches the ring window [ringBaseAbs, ringBaseAbs+avail) first
+        // (readIdx/avail passed in because process() keeps them in locals
+        // during a quantum), then the history window behind it.
+        _fetchAt(abs, readIdx, avail) {
+          if (abs >= this._ringBaseAbs) {
+            const off = abs - this._ringBaseAbs;
+            if (off < avail) {
+              const idx = (readIdx + off) & this.ringMask;
+              this._fetchOut[0] = this.ringL[idx];
+              this._fetchOut[1] = this.ringR[idx];
+              return true;
+            }
+            return false;
+          }
+          const off = abs - this._histBaseAbs;
+          if (this._histCount > 0 && off >= 0 && off < this._histCount) {
+            const idx = abs & this._histMask;
+            this._fetchOut[0] = this._histL[idx];
+            this._fetchOut[1] = this._histR[idx];
+            return true;
+          }
+          return false;
         }
 
         _ensureRingCapacity(additionalSamples) {
@@ -9087,8 +9213,14 @@ class DPCMPlayer {
           if (count <= 0) return;
           if (!this._ensureRingCapacity(count)) {
             const drop = Math.min(this.ringAvailable, (this.ringAvailable + count) - this.ringSize);
+            for (let k = 0; k < drop; k++) {
+              const sIdx = (this.ringReadIdx + k) & this.ringMask;
+              this._storeHistory(this._ringBaseAbs + k, this.ringL[sIdx], this.ringR[sIdx]);
+            }
             this.ringReadIdx = (this.ringReadIdx + drop) & this.ringMask;
             this.ringAvailable -= drop;
+            this._ringBaseAbs += drop;
+            if (this._posAbs < this._ringBaseAbs) this._posAbs = this._ringBaseAbs;
             if (count > this.ringSize) {
               const skip = count - this.ringSize;
               srcL = srcL.subarray(skip);
@@ -9129,19 +9261,29 @@ class DPCMPlayer {
           this.readByteOffset = seekRes.byteOffset;
           this.framesDecoded = seekRes.frameIndex;
           this.currentSample = seekRes.frameStartSample + seekRes.subFrameSampleOffset;
+          this._ringBaseAbs = this.currentSample;
+          this._posAbs = this.currentSample;
+          this._histBaseAbs = this.currentSample;
+          this._histCount = 0;
           this.ended = false;
 
           this._fillRingBuffer(seekRes.subFrameSampleOffset);
         }
 
-        _fillRingBuffer(skipInitialSamples) {
+        _fillRingBuffer(skipInitialSamples, minAvailable) {
           if (this.mode !== 'file' || !this.dpcmView || !this.headerInfo) return;
           const baseRate = this.headerInfo.baseSampleRate;
           const fmtId = this.headerInfo.formatId;
           const hdrSize = this.headerInfo.frameHeaderSize;
           let skip = skipInitialSamples | 0;
 
-          while (this.ringAvailable < 4096 && this.readByteOffset + hdrSize <= this.dpcmView.byteLength) {
+          // Keep enough buffered source samples for the current varispeed
+          // (one 128-frame quantum consumes ~128*|rate| source samples).
+          // minAvailable overrides the target (reverse seek-back refill).
+          const fillTarget = minAvailable !== undefined
+            ? minAvailable
+            : Math.max(4096, Math.min(16384, Math.ceil(Math.abs(this.playbackRate) * 128) + 1024));
+          while (this.ringAvailable < fillTarget && this.readByteOffset + hdrSize <= this.dpcmView.byteLength) {
             const produced = this.decoder.decodeFrame(
               this.dpcmView,
               this.readByteOffset,
@@ -9194,6 +9336,8 @@ class DPCMPlayer {
           const outL = out[0];
           const outR = out.length > 1 ? out[1] : out[0];
           const quantumLen = outL.length;
+          const vol = sanitizePlayerVolume(this.volume);
+          const rate = sanitizePlayerRate(this.playbackRate);
 
           if (!this.playing) {
             let tailL = this.lastEmittedL;
@@ -9201,8 +9345,8 @@ class DPCMPlayer {
             for (let i = 0; i < quantumLen; i++) {
               tailL *= 0.90;
               tailR *= 0.90;
-              outL[i] = tailL;
-              if (outR !== outL) outR[i] = tailR;
+              outL[i] = applyPlayerGain(tailL, vol);
+              if (outR !== outL) outR[i] = applyPlayerGain(tailR, vol);
             }
             this.lastEmittedL = Math.abs(tailL) < 1e-6 ? 0.0 : tailL;
             this.lastEmittedR = Math.abs(tailR) < 1e-6 ? 0.0 : tailR;
@@ -9211,7 +9355,8 @@ class DPCMPlayer {
 
           if (this.mode === 'file' && this.dpcmView) {
             const hdrSize = this.headerInfo.frameHeaderSize;
-            if (this.ringAvailable < 4096 && this.readByteOffset + hdrSize <= this.dpcmView.byteLength) {
+            const fillTarget = Math.max(4096, Math.min(16384, Math.ceil(Math.abs(rate) * 128) + 1024));
+            if (this.ringAvailable < fillTarget && this.readByteOffset + hdrSize <= this.dpcmView.byteLength) {
               this._fillRingBuffer(0);
             }
           }
@@ -9225,21 +9370,79 @@ class DPCMPlayer {
             this.isBuffering = false;
           }
 
-          const toRead = this.ringAvailable < quantumLen ? this.ringAvailable : quantumLen;
+          // Signed varispeed + gain, applied directly in process(): the
+          // ring holds source samples ahead of the read head, the history
+          // window holds consumed samples behind it, and _posAbs is the
+          // fractional absolute source position of the next output sample.
+          // Interpolation is linear between the neighbouring source
+          // samples. With rate=1 and vol=1 the output is bit-identical to
+          // the source samples. Volume is a linear gain with no ceiling
+          // (0..unlimited); the rate is a signed float in [-16, 16]
+          // (negative = reverse playback, clamped by sanitizePlayerRate).
+          if (rate < 0 && this.mode === 'file' && this.dpcmView && this._posAbs > 0) {
+            // Reversing past the oldest retained sample: seek the decoder
+            // back and refill so the needed window is in the ring again.
+            const oldestAbs = this._histCount > 0 && this._histBaseAbs < this._ringBaseAbs
+              ? this._histBaseAbs : this._ringBaseAbs;
+            if (this._posAbs + rate * quantumLen < oldestAbs && oldestAbs > 0) {
+              const savedPos = this._posAbs;
+              this._seekInternal(Math.max(0, Math.floor(savedPos) - 16384), false);
+              this._posAbs = savedPos;
+              const needAvail = Math.min(
+                this.ringSize - 4096,
+                Math.ceil(savedPos - this._ringBaseAbs) + 4096
+              );
+              if (needAvail > this.ringAvailable) this._fillRingBuffer(0, needAvail);
+            }
+          }
+
           const mask = this.ringMask;
           let rIdx = this.ringReadIdx;
+          let avail = this.ringAvailable;
           const ringL = this.ringL;
           const ringR = this.ringR;
+          let produced = 0;
 
-          for (let i = 0; i < toRead; i++) {
-            const l = ringL[rIdx];
-            const r = ringR[rIdx];
-            outL[i] = l;
-            if (outR !== outL) outR[i] = r;
+          for (let i = 0; i < quantumLen; i++) {
+            if (rate > 0 && this._posAbs < 0) this._posAbs = 0;
+            // Forward consumption: move whole source samples the cursor
+            // has passed from the ring into the history window.
+            if (rate > 0) {
+              const ahead = this._posAbs - this._ringBaseAbs;
+              if (ahead >= 1 && avail > 0) {
+                const adv = Math.floor(ahead);
+                const drop = adv < avail ? adv : avail;
+                for (let k = 0; k < drop; k++) {
+                  const sIdx = (rIdx + k) & mask;
+                  this._storeHistory(this._ringBaseAbs + k, ringL[sIdx], ringR[sIdx]);
+                }
+                rIdx = (rIdx + drop) & mask;
+                this._ringBaseAbs += drop;
+                avail -= drop;
+              }
+            }
+            const idx = Math.floor(this._posAbs);
+            if (!this._fetchAt(idx, rIdx, avail)) break;
+            let l = this._fetchOut[0];
+            let r = this._fetchOut[1];
+            const frac = this._posAbs - idx;
+            if (this._fetchAt(idx + 1, rIdx, avail)) {
+              l += (this._fetchOut[0] - l) * frac;
+              r += (this._fetchOut[1] - r) * frac;
+            }
+            outL[i] = applyPlayerGain(l, vol);
+            if (outR !== outL) outR[i] = applyPlayerGain(r, vol);
             this.lastEmittedL = l;
             this.lastEmittedR = r;
-            rIdx = (rIdx + 1) & mask;
+            this._posAbs += rate;
+            produced++;
+            if (rate < 0 && this._posAbs < 0) {
+              // Reached the stream start while reversing.
+              this._posAbs = -1;
+              break;
+            }
           }
+          const toRead = produced;
 
           if (toRead < quantumLen) {
             let fadeL = this.lastEmittedL;
@@ -9247,22 +9450,22 @@ class DPCMPlayer {
             for (let i = toRead; i < quantumLen; i++) {
               fadeL *= 0.92;
               fadeR *= 0.92;
-              outL[i] = fadeL;
-              if (outR !== outL) outR[i] = fadeR;
+              outL[i] = applyPlayerGain(fadeL, vol);
+              if (outR !== outL) outR[i] = applyPlayerGain(fadeR, vol);
             }
             this.lastEmittedL = Math.abs(fadeL) < 1e-6 ? 0.0 : fadeL;
             this.lastEmittedR = Math.abs(fadeR) < 1e-6 ? 0.0 : fadeR;
           }
 
           this.ringReadIdx = rIdx;
-          this.ringAvailable -= toRead;
-          this.currentSample += toRead;
+          this.ringAvailable = avail;
+          this.currentSample = this._posAbs;
 
           this.quantumCounter++;
           if (this.quantumCounter >= 10) {
             this.quantumCounter = 0;
             const msg = this.telemetryMsg;
-            msg.currentSample = this.currentSample;
+            msg.currentSample = Math.floor(this.currentSample);
             msg.activeSampleRate = this.activeSampleRate;
             msg.channelMode = this.channelMode;
             msg.frameFormatId = this.frameFormatId;
@@ -9270,6 +9473,8 @@ class DPCMPlayer {
             msg.bufferHealthSamples = this.ringAvailable;
             msg.recoveredFrames = this.decoder.recoveredFrames;
             msg.skippedCorruptedBytes = this.decoder.skippedCorruptedBytes;
+            msg.playbackRate = rate;
+            msg.volume = vol;
             this.port.postMessage(msg);
           }
           
@@ -9277,7 +9482,8 @@ class DPCMPlayer {
 
           if (this.mode === 'file' && this.headerInfo && this.dpcmView) {
             const hdrSize = this.headerInfo.frameHeaderSize;
-            if (this.ringAvailable === 0 && this.readByteOffset + hdrSize > this.dpcmView.byteLength) {
+            if ((rate < 0 && this._posAbs < 0) ||
+                (this.ringAvailable === 0 && this.readByteOffset + hdrSize > this.dpcmView.byteLength)) {
               this.playing = false;
               this.ended = true;
               this.port.postMessage({ type: 'ended', currentSample: this.currentSample });
@@ -9341,11 +9547,15 @@ class DPCMPlayer {
         processorOptions: {
           maxDurationSec: this.maxDurationSec,
           suppressNoise: this.suppressNoise,
+          playbackRate: this.playbackRate,
+          volume: this.initialVolume,
         },
       });
 
       this.gainNode = this.ctx.createGain();
-      this.gainNode.gain.value = this.initialVolume;
+      // Unity gain: playback volume is applied inside the worklet's
+      // process() (see setVolume), so this node is only a pass-through.
+      this.gainNode.gain.value = 1.0;
 
       this.workletNode.connect(this.gainNode);
       this.gainNode.connect(this.ctx.destination);
@@ -9380,6 +9590,8 @@ class DPCMPlayer {
       this.telemetry.bufferHealthSamples = msg.bufferHealthSamples ?? 0;
       this.telemetry.recoveredFrames = msg.recoveredFrames ?? 0;
       this.telemetry.skippedCorruptedBytes = msg.skippedCorruptedBytes ?? 0;
+      this.telemetry.playbackRate = msg.playbackRate ?? this.playbackRate;
+      this.telemetry.volume = msg.volume ?? this.initialVolume;
 
       if (typeof this.onTimeUpdate === 'function') {
         this.onTimeUpdate(this.telemetry);
@@ -9421,7 +9633,12 @@ class DPCMPlayer {
     this.currentSample = 0;
     this.tags = null;
 
-    this.workletNode.port.postMessage({ type: 'startStream', autoPlay });
+    this.workletNode.port.postMessage({
+      type: 'startStream',
+      autoPlay,
+      playbackRate: this.playbackRate,
+      volume: this.initialVolume,
+    });
     this.isPlaying = Boolean(autoPlay);
     if (autoPlay && typeof this.onPlay === 'function') {
       this.onPlay();
@@ -9525,7 +9742,13 @@ class DPCMPlayer {
 
       const transferable = arrayBuffer.slice(0);
       this.workletNode.port.postMessage(
-        { type: 'load', buffer: transferable, autoPlay },
+        {
+          type: 'load',
+          buffer: transferable,
+          autoPlay,
+          playbackRate: this.playbackRate,
+          volume: this.initialVolume,
+        },
         [transferable]
       );
 
@@ -9585,11 +9808,43 @@ class DPCMPlayer {
     this.workletNode.port.postMessage({ type: 'seek', targetSample: clamped });
   }
 
+  // Linear playback gain, applied inside the worklet's process() (not via
+  // the GainNode, which stays at unity). Range: 0..unlimited — any finite
+  // value >= 0 (0 = silent, 1 = unity, 2.5 = +8 dB, 10 = +20 dB, ...).
   setVolume(value) {
-    this.initialVolume = value;
-    if (this.gainNode && this.ctx) {
-      this.gainNode.gain.setTargetAtTime(value, this.ctx.currentTime, 0.015);
+    this.initialVolume = sanitizePlayerVolume(value);
+    this.telemetry.volume = this.initialVolume;
+    if (this.workletNode) {
+      this.workletNode.port.postMessage({
+        type: 'setVolume',
+        volume: this.initialVolume,
+      });
     }
+  }
+
+  getVolume() {
+    return this.initialVolume;
+  }
+
+  // Signed varispeed playback rate, applied inside the worklet's
+  // process() by linearly interpolating the decoded source samples
+  // (pitch follows speed, like a tape deck). Range: float in [-16, 16]
+  // (clamped); 0.5 = half speed, 2 = double speed, -1 = reverse at
+  // normal speed, -2 = reverse at double speed. Rate 0 is invalid and
+  // falls back to 1.0.
+  setPlaybackRate(rate) {
+    this.playbackRate = sanitizePlayerRate(rate);
+    this.telemetry.playbackRate = this.playbackRate;
+    if (this.workletNode) {
+      this.workletNode.port.postMessage({
+        type: 'setPlaybackRate',
+        playbackRate: this.playbackRate,
+      });
+    }
+  }
+
+  getPlaybackRate() {
+    return this.playbackRate;
   }
 
   getCurrentTime() {

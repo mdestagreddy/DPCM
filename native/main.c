@@ -9,6 +9,7 @@
  * Input/output "-" means stdin/stdout (binary).
  */
 
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -67,8 +68,15 @@ static void usage(FILE *f)
         "  --wav-format pcm16|float32 (default pcm16)\n"
         "  --start SECONDS       start decoding at position (seconds)\n"
         "Play options:\n"
-        "  --start SECONDS, --loop, --volume X (0..2), --no-suppress-noise\n"
-        "  Controls while playing: space=pause, +/- volume, q=quit\n");
+        "  --start SECONDS, --loop, --no-suppress-noise\n"
+        "  --volume X          linear gain, 0..unlimited (0=mute, 1=unity, 2.5=+8dB)\n"
+        "  --playback-rate X   signed varispeed float in [-16,16] (negative=reverse,\n"
+        "                      0.5=half, 2=double; out-of-range values are clamped)\n"
+        "  Controls (keyboard thread, stdin terminal):\n"
+        "    Space/K/P pause, Q/Esc quit, Up/Down or +/- volume (unlimited),\n"
+        "    Right/Left seek +/-10s, PgDn/PgUp seek +/-60s,\n"
+        "    ]/. rate up, [/ , rate down (signed -16..16), R rate=1, 0 volume=1,\n"
+        "    M mute, L loop toggle, H/? help\n");
 }
 
 static FILE *xopen(const char *path, const char *mode)
@@ -439,17 +447,34 @@ static int cmd_play(int argc, char **argv)
 
     memset(&opts, 0, sizeof(opts));
     opts.suppress_noise = 1;
-    opts.volume = 1.0f;
+    opts.volume = -1.0f; /* <0 = player default (1.0); 0 = explicit mute */
+    opts.playback_rate = 1.0;
     for (i = 0; i < argc; i++) {
         const char *a = argv[i];
         const char *v = (i + 1 < argc) ? argv[i + 1] : NULL;
         if (!strcmp(a, "--no-suppress-noise")) opts.suppress_noise = 0;
         else if (!strcmp(a, "--loop")) opts.loop = 1;
         else if (!strcmp(a, "--volume")) {
+            double vol;
             if (!v) { fprintf(stderr, "--volume needs a value\n"); return 1; }
-            opts.volume = (float)atof(v);
-            if (opts.volume < 0) opts.volume = 0;
-            if (opts.volume > 2) opts.volume = 2;
+            vol = atof(v);
+            if (isnan(vol)) { fprintf(stderr, "bad --volume %s\n", v); return 1; }
+            if (vol < 0) vol = 0;
+            /* no upper bound: volume is 0..unlimited */
+            opts.volume = (float)vol;
+            i++;
+        }
+        else if (!strcmp(a, "--playback-rate") || !strcmp(a, "--speed")) {
+            double rate;
+            if (!v) { fprintf(stderr, "--playback-rate needs a value\n"); return 1; }
+            rate = atof(v);
+            if (isnan(rate) || rate == 0.0) {
+                fprintf(stderr, "--playback-rate must be a non-zero float in [-16,16]\n");
+                return 1;
+            }
+            if (rate > 16.0) rate = 16.0;
+            if (rate < -16.0) rate = -16.0;
+            opts.playback_rate = rate;
             i++;
         }
         else if (!strcmp(a, "--start")) {

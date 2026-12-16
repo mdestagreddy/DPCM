@@ -75,22 +75,29 @@ void takePendingOpenFile()
   .catch(() => undefined);
 void onOpenFile((p) => openChooser.show(p)).catch(() => undefined);
 
-// Drag & drop: .wav → Encode input, .dpcm → Player (also seeds other tabs).
+// Drag & drop: .wav → Encode input, .dpcm → Player playlist (also seeds
+// the other tabs with the first dropped .dpcm).
 void onFileDrop((paths) => {
   if (!paths.length) return;
+  const dpcmPaths = paths.filter((x) => x.toLowerCase().endsWith(".dpcm"));
   const p = paths[0];
   const lower = p.toLowerCase();
-  if (lower.endsWith(".wav")) {
+  if (dpcmPaths.length) {
+    switchTab("player");
+    void player.addPaths(dpcmPaths).catch((e) => setStatus(`Drop load: ${errText(e)}`, "error"));
+    void decode.setInputDpcm(dpcmPaths[0]);
+    void metadata.setFile(dpcmPaths[0]);
+    void inspector.setFile(dpcmPaths[0]).catch(() => undefined);
+    setStatus(
+      dpcmPaths.length > 1
+        ? `Dropped ${dpcmPaths.length} .dpcm → Player playlist: ${baseName(dpcmPaths[0])} …`
+        : `Dropped .dpcm → Player: ${baseName(dpcmPaths[0])}`,
+      "ok",
+    );
+  } else if (lower.endsWith(".wav")) {
     switchTab("encode");
     void encode.setInputWav(p);
     setStatus(`Dropped WAV → Encode: ${baseName(p)}`, "ok");
-  } else if (lower.endsWith(".dpcm")) {
-    switchTab("player");
-    void player.load(p).catch((e) => setStatus(`Drop load: ${errText(e)}`, "error"));
-    void decode.setInputDpcm(p);
-    void metadata.setFile(p);
-    void inspector.setFile(p).catch(() => undefined);
-    setStatus(`Dropped .dpcm → Player: ${baseName(p)}`, "ok");
   } else {
     setStatus(`Unsupported file type: ${baseName(p)} (drop a .wav or .dpcm)`, "error");
   }

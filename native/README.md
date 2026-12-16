@@ -43,9 +43,32 @@ dijalankan saat build (hanya build host yang di-smoke-test).
 
 Pemutar (`play`) memakai backend audio platform: WinMM di Windows, ALSA
 (dimuat via `dlopen`, hanya perlu runtime `libasound2` di Linux), dan
-CoreAudio di macOS. Opsi: `--start SECONDS`, `--loop`, `--volume X`,
-`--no-suppress-noise`. Kontrol saat bermain (bila stdin terminal):
-spasi = jeda/lanjut, `+`/`-` = volume, `q` = berhenti.
+CoreAudio di macOS. Opsi: `--start SECONDS`, `--loop`,
+`--volume X` (gain linear 0..tak terbatas, tanpa plafon),
+`--playback-rate X` (varispeed float bertanda [-16,16]; negatif =
+putar mundur), `--no-suppress-noise`. Volume & rate diterapkan langsung
+di jalur konsumen ring buffer (interpolasi linear antar sampel).
+
+Kontrol keyboard saat bermain (thread keyboard khusus, bila stdin
+terminal — tetap responsif saat ring penuh/paused):
+
+| Tombol | Fungsi |
+| --- | --- |
+| Space / K / P | jeda/lanjut |
+| Q / Esc | berhenti |
+| ↑ / ↓, `+`/`-` | volume ±0,10 (0..tak terbatas) |
+| → / ← | seek +10 dtk / −10 dtk |
+| PgDn / PgUp | seek +60 dtk / −60 dtk |
+| `]` / `.`, `[` / `,` | playback rate naik/turun (signed −16..16) |
+| R | rate = 1 |
+| 0 | volume = 1 |
+| M | mute toggle |
+| L | loop toggle |
+| H / ? | tampilkan bantuan ini |
+
+Rate negatif memutar mundur di dalam jendela sampel ring yang tertahan
+(hingga 2^18 sampel di belakang posisi saat ini); di luar jendela itu
+output diam sampai rate kembali positif.
 
 Input/output `-` berarti stdin/stdout biner (encode ke pipe menghasilkan
 header LIVE_STREAM tanpa INFO, sama seperti mode streaming JS).

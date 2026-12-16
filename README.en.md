@@ -67,6 +67,13 @@ dist\ffmpeg.exe -i song.dpcm song.wav
 dist\ffplay.exe song.dpcm
 dist\ffprobe.exe song.dpcm
 
+# Playback rate & volume are applied in the dpcm decoder output stage
+# (codec options): signed float rate in [-16,16] (negative = reverse),
+# linear volume gain 0..unlimited. Defaults (1/1) are byte-identical.
+dist\ffmpeg.exe -playback_rate 2 -volume 2.5 -i song.dpcm song-fast.wav
+dist\ffmpeg.exe -playback_rate -1 -i song.dpcm song-reverse.wav
+dist\dpcm.exe play --playback-rate -0.5 --volume 3 song.dpcm
+
 # Standalone native tool (no FFmpeg): equivalent options, identical output
 dist\dpcm.exe enc --sample-format mdct --max-bitrate 128 song.wav song.dpcm
 dist\dpcm.exe dec song.dpcm song.wav
@@ -264,7 +271,7 @@ directly, so output stays byte-compatible with no sidecar binary):
 | --- | --- |
 | **Encode** | `DPCMEncoder` — every option (8 modes, bitrate, frame mode/size, overlap, CRC16, stereo, MDCT psychoacoustics, encoder tag) + presets and a metadata form |
 | **Decode** | `DPCMDecoder` — PCM16/float32 WAV out, noise suppression, sample-accurate seek |
-| **Player** | the original `DPCMPlayer` (AudioWorklet): transport, live telemetry, tags/chapters/synced lyrics, cover art — plus the `DPCMInspector` deep-inspect report the player computes on load |
+| **Player** | the original `DPCMPlayer` (AudioWorklet): transport + playlist (add/clear/shuffle/repeat, next/prev, multi-file drop, persisted in localStorage), volume 0..unlimited & signed playback rate [-16,16] (negative = reverse) applied inside `process()`, keyboard shortcuts, live telemetry, tags/chapters/synced lyrics, cover art — plus the `DPCMInspector` deep-inspect report the player computes on load |
 | **Inspector** | `DPCMInspector` (shallow/deep scan, sample-rate/bit-depth/channel distributions, `formatSummary()` text) |
 | **Metadata** | `DPCMMetadata` read/write/update/remove (in-place patch, no re-encode) + LRC import/export (`DPCMLrcHelper`) |
 

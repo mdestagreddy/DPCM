@@ -67,6 +67,13 @@ dist\ffmpeg.exe -i lagu.dpcm lagu.wav
 dist\ffplay.exe lagu.dpcm
 dist\ffprobe.exe lagu.dpcm
 
+# Playback rate & volume diterapkan di tahap output decoder dpcm
+# (opsi codec): rate float bertanda [-16,16] (negatif = reverse),
+# volume gain linear 0..tak terbatas. Default (1/1) byte-identical.
+dist\ffmpeg.exe -playback_rate 2 -volume 2.5 -i lagu.dpcm lagu-cepat.wav
+dist\ffmpeg.exe -playback_rate -1 -i lagu.dpcm lagu-reverse.wav
+dist\dpcm.exe play --playback-rate -0.5 --volume 3 lagu.dpcm
+
 # Tool native standalone (tanpa FFmpeg): opsi setara, hasil identik
 dist\dpcm.exe enc --sample-format mdct --max-bitrate 128 lagu.wav lagu.dpcm
 dist\dpcm.exe dec lagu.dpcm lagu.wav
@@ -264,7 +271,7 @@ via FFI sehingga hasilnya byte-compatible, tanpa binary sidecar):
 | --- | --- |
 | **Encode** | `DPCMEncoder` — semua opsi (8 mode, bitrate, frame mode/ukuran, overlap, CRC16, stereo, psikoakustik MDCT, tag encoder) + preset dan form metadata |
 | **Decode** | `DPCMDecoder` — WAV PCM16/float32, suppress-noise, seek sample-accurate |
-| **Player** | `DPCMPlayer` asli (AudioWorklet): transport, telemetri live, tags/chapters/lirik tersinkron, cover art — dan report deep-inspect `DPCMInspector` yang dihitung player saat load |
+| **Player** | `DPCMPlayer` asli (AudioWorklet): transport + playlist (add/clear/shuffle/repeat, next/prev, drop banyak file, tersimpan di localStorage), volume 0..tak terbatas & playback rate bertanda [-16,16] (negatif = reverse) langsung di `process()`, shortcut keyboard, telemetri live, tags/chapters/lirik tersinkron, cover art — dan report deep-inspect `DPCMInspector` yang dihitung player saat load |
 | **Inspector** | `DPCMInspector` (scan dangkal/dalam, distribusi rate/bit-depth/channel, ringkasan `formatSummary()`) |
 | **Metadata** | `DPCMMetadata` read/write/update/remove (patch in-place tanpa re-encode) + impor/ekspor LRC (`DPCMLrcHelper`) |
 

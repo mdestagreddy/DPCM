@@ -160,7 +160,22 @@ input:focus, select:focus, textarea:focus { outline: 2px solid var(--accent); ou
 .seek { flex: 1; min-width: 160px; accent-color: var(--accent); }
 .time-label { font-variant-numeric: tabular-nums; color: var(--muted); font-size: 12.5px; white-space: nowrap; }
 .vol { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--muted); }
-.vol input { width: 90px; accent-color: var(--accent); }
+.vol input[type="range"] { width: 90px; accent-color: var(--accent); }
+.vol input[type="number"] { width: 68px; padding: 3px 6px; font-size: 12px; }
+.rate-sel { width: 78px; padding: 3px 6px; font-size: 12px; }
+.playlist-box { background: var(--card); border: 1px solid var(--border); border-radius: var(--radius); padding: 12px 14px; margin-top: 12px; }
+.playlist-actions { align-items: center; margin: 0 0 8px; }
+.playlist-list { display: flex; flex-direction: column; gap: 4px; max-height: 260px; overflow-y: auto; }
+.playlist-row { display: flex; gap: 6px; align-items: center; border-radius: 7px; padding: 2px 4px; }
+.playlist-row:hover { background: var(--bg-2); }
+.playlist-row.active { background: rgba(77,171,247,.16); }
+.playlist-main {
+  flex: 1; min-width: 0; text-align: left; appearance: none; font: inherit; font-size: 13px;
+  background: transparent; color: var(--text); border: 1px solid transparent; border-radius: 7px;
+  padding: 6px 9px; cursor: pointer; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.playlist-row.active .playlist-main { color: var(--accent); font-weight: 700; }
+.playlist-remove { flex: none; padding: 3px 9px; }
 .player-side { display: flex; flex-direction: column; gap: 12px; }
 .player-side .cover { width: 100%; max-height: 240px; object-fit: contain; border-radius: var(--radius); border: 1px solid var(--border); background: var(--card); }
 .tags-box, .chapters-box, .lyrics-box { background: var(--card); border: 1px solid var(--border); border-radius: var(--radius); padding: 12px 14px; }

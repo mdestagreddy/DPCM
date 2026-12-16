@@ -80,6 +80,26 @@ interface Telemetry {
 
 export interface PlayerHandle {
   load(path: string, autoPlay?: boolean): Promise<void>;
+  addPaths(paths: string[], autoPlay?: boolean): Promise<void>;
+}
+
+const RATE_PRESETS = [-16, -8, -4, -2, -1, -0.5, 0.5, 0.75, 1, 1.25, 1.5, 2, 3, 4, 8, 16];
+
+/** Signed varispeed float clamped to [-16, 16]; 0/NaN fall back to 1. */
+function sanitizeRate(v: number): number {
+  if (Number.isNaN(v) || v === 0) return 1;
+  return Math.max(-16, Math.min(16, v));
+}
+
+/** Linear gain, 0..unlimited (no ceiling). */
+function sanitizeVolume(v: number): number {
+  if (Number.isNaN(v)) return 1;
+  if (v < 0) return 0;
+  return Number.isFinite(v) ? v : 1e9;
+}
+
+function trimNum(v: number): string {
+  return String(Math.round(v * 1000) / 1000);
 }
 
 const FORMAT_NAMES = ["auto", "uint8", "int16", "int24", "int32", "float32", "adpcm4", "adpcm3", "mdct"];
@@ -165,6 +185,60 @@ export function mountPlayer(page: HTMLElement): PlayerHandle {
   let activeLyric = -1;
   let isScrubbing = false;
 
+  // ---- playlist + playback settings (persisted in localStorage) ----
+  const PL_KEY = "dpcm-studio-playlist";
+  const PL_IDX_KEY = "dpcm-studio-playlist-index";
+  const VOL_KEY = "dpcm-studio-volume";
+  const RATE_KEY = "dpcm-studio-playback-rate";
+  const SHUFFLE_KEY = "dpcm-studio-playlist-shuffle";
+  const REPEAT_KEY = "dpcm-studio-playlist-repeat-all";
+  const loadNumber = (key: string, fallback: number): number => {
+    try {
+      const v = Number(localStorage.getItem(key));
+      return Number.isFinite(v) && localStorage.getItem(key) !== null ? v : fallback;
+    } catch {
+      return fallback;
+    }
+  };
+  let playlist: string[] = [];
+  try {
+    const raw = JSON.parse(localStorage.getItem(PL_KEY) ?? "[]") as unknown;
+    if (Array.isArray(raw)) playlist = raw.filter((p): p is string => typeof p === "string" && p.length > 0);
+  } catch {
+    playlist = [];
+  }
+  let currentIndex = Math.trunc(loadNumber(PL_IDX_KEY, -1));
+  if (currentIndex >= playlist.length) currentIndex = playlist.length - 1;
+  let shuffle = false;
+  let repeatAll = false;
+  try {
+    shuffle = localStorage.getItem(SHUFFLE_KEY) === "1";
+    repeatAll = localStorage.getItem(REPEAT_KEY) === "1";
+  } catch {
+    /* storage unavailable */
+  }
+  let volumeState = sanitizeVolume(loadNumber(VOL_KEY, 1));
+  let rateState = sanitizeRate(loadNumber(RATE_KEY, 1));
+  let savedVolume = volumeState > 0 ? volumeState : 1;
+  const storePlaylist = (): void => {
+    try {
+      localStorage.setItem(PL_KEY, JSON.stringify(playlist));
+      localStorage.setItem(PL_IDX_KEY, String(currentIndex));
+      localStorage.setItem(SHUFFLE_KEY, shuffle ? "1" : "0");
+      localStorage.setItem(REPEAT_KEY, repeatAll ? "1" : "0");
+    } catch {
+      /* storage unavailable */
+    }
+  };
+  const storeVolumeRate = (): void => {
+    try {
+      localStorage.setItem(VOL_KEY, String(volumeState));
+      localStorage.setItem(RATE_KEY, String(rateState));
+    } catch {
+      /* storage unavailable */
+    }
+  };
+
   // Shared external AudioContext: lets the "Play Audio" chooser action
   // resume() synchronously inside the click gesture (before the async file
   // read + deep inspect in load()), which autoplay policies require.
@@ -172,7 +246,8 @@ export function mountPlayer(page: HTMLElement): PlayerHandle {
   const player = new G.DPCMPlayer({
     audioContext: sharedCtx,
     suppressNoise: true,
-    volume: 1.0,
+    volume: volumeState,
+    playbackRate: rateState,
     maxDurationSec: 7200,
   });
   // Exposed for debugging / automated verification.
@@ -258,7 +333,9 @@ export function mountPlayer(page: HTMLElement): PlayerHandle {
   }
 
   // ---- transport controls (drive DPCMPlayer) ----
+  const prevBtn = el("button", { class: "btn transport", type: "button", title: "Previous track (or restart if >3s in)" }, "⏮ Prev");
   const playBtn = el("button", { class: "btn primary transport", type: "button" }, "▶ Play");
+  const nextBtn = el("button", { class: "btn transport", type: "button", title: "Next track" }, "Next ⏭");
   const stopBtn = el("button", { class: "btn transport", type: "button" }, "■ Stop");
   const timeLabel = el("span", { class: "time-label" }, "00:00.00 / 00:00.00");
   const seekSlider = document.createElement("input");
@@ -280,10 +357,76 @@ export function mountPlayer(page: HTMLElement): PlayerHandle {
   const vol = document.createElement("input");
   vol.type = "range";
   vol.min = "0";
-  vol.max = "100";
+  vol.max = "200"; // slider covers 0..2.0x; the number box allows unlimited gain
   vol.value = "100";
-  vol.addEventListener("input", () => player.setVolume(Number(vol.value) / 100));
+  vol.addEventListener("input", () => setVolumeUI(Number(vol.value) / 100));
   volWrap.appendChild(vol);
+  const volNum = document.createElement("input");
+  volNum.type = "number";
+  volNum.className = "vol-num";
+  volNum.min = "0";
+  volNum.step = "0.1";
+  volNum.title = "Linear gain, 0..unlimited (1 = unity, 2.5 ≈ +8 dB)";
+  volNum.addEventListener("change", () => {
+    const v = Number(volNum.value);
+    setVolumeUI(Number.isFinite(v) ? sanitizeVolume(v) : volumeState);
+  });
+  volWrap.append(volNum, el("span", {}, "×"));
+
+  const rateWrap = el("label", { class: "vol" });
+  rateWrap.appendChild(el("span", {}, "Speed"));
+  const rateSel = document.createElement("select");
+  rateSel.className = "rate-sel";
+  rateSel.title = "Playback rate preset (negative = reverse)";
+  for (const r of RATE_PRESETS) {
+    const opt = document.createElement("option");
+    opt.value = String(r);
+    opt.textContent = `${trimNum(r)}×`;
+    rateSel.appendChild(opt);
+  }
+  rateSel.addEventListener("change", () => setRateUI(Number(rateSel.value)));
+  rateWrap.appendChild(rateSel);
+  const rateNum = document.createElement("input");
+  rateNum.type = "number";
+  rateNum.className = "vol-num";
+  rateNum.step = "0.05";
+  rateNum.title = "Signed playback rate in [-16, 16] (negative = reverse, 0 invalid)";
+  rateNum.addEventListener("change", () => {
+    const v = Number(rateNum.value);
+    setRateUI(Number.isNaN(v) ? rateState : sanitizeRate(v));
+  });
+  rateWrap.append(rateNum, el("span", {}, "×"));
+
+  function setVolumeUI(v: number): void {
+    volumeState = sanitizeVolume(v);
+    if (volumeState > 0) savedVolume = volumeState;
+    player.setVolume(volumeState);
+    vol.value = String(Math.round(Math.min(200, Math.max(0, volumeState * 100))));
+    volNum.value = trimNum(volumeState);
+    storeVolumeRate();
+  }
+
+  function setRateUI(v: number): void {
+    rateState = sanitizeRate(v);
+    player.setPlaybackRate?.(rateState);
+    rateNum.value = trimNum(rateState);
+    rateSel.value = RATE_PRESETS.includes(rateState) ? String(rateState) : "";
+    storeVolumeRate();
+  }
+
+  /** Keyboard/UI rate step: x1.25 magnitude, sign preserved, crossing
+   * zero snaps to -/+0.25 (rate 0 is invalid). */
+  function rateStep(up: boolean): void {
+    let r = rateState;
+    if (up) {
+      if (r < 0) { r *= 0.8; if (r > -0.1) r = 0.25; }
+      else r *= 1.25;
+    } else {
+      if (r > 0) { r *= 0.8; if (r < 0.1) r = -0.25; }
+      else r *= 1.25;
+    }
+    setRateUI(r);
+  }
 
   const loopWrap = el("label", { class: "check-field" });
   const loopChk = document.createElement("input");
@@ -296,15 +439,66 @@ export function mountPlayer(page: HTMLElement): PlayerHandle {
   noiseWrap.append(noiseChk, el("span", {}, "Suppress noise (DPCMPlayer.setSuppressNoise)"));
   noiseChk.addEventListener("change", () => player.setSuppressNoise(noiseChk.checked));
 
-  playBtn.addEventListener("click", () => {
+  function togglePlay(): void {
     if (!player.isLoaded) {
       setStatus("Load a .dpcm file first.", "error");
       return;
     }
     if (player.isPlaying) player.pause();
     else void player.play();
-  });
+  }
+  playBtn.addEventListener("click", togglePlay);
   stopBtn.addEventListener("click", () => player.stop());
+  nextBtn.addEventListener("click", () => {
+    const n = nextIndexValue();
+    if (n < 0) setStatus("No next track in the playlist.", "error");
+    else void playIndex(n);
+  });
+  prevBtn.addEventListener("click", () => {
+    if (player.isLoaded && player.getCurrentTime() > 3) {
+      player.seek(0);
+      return;
+    }
+    const p = prevIndexValue();
+    if (p < 0) setStatus("No previous track in the playlist.", "error");
+    else void playIndex(p);
+  });
+
+  // Keyboard shortcuts (Player tab only; ignored while typing in fields).
+  document.addEventListener("keydown", (e) => {
+    if (!page.classList.contains("active") || e.ctrlKey || e.metaKey || e.altKey) return;
+    const t = e.target as HTMLElement | null;
+    if (t && (t.tagName === "SELECT" || t.tagName === "TEXTAREA" || t.isContentEditable)) return;
+    if (t instanceof HTMLInputElement && t.type !== "range") return;
+    // Let focused buttons handle Space/Enter natively (click on keyup),
+    // and range sliders handle arrows natively (input event follows).
+    if (t instanceof HTMLButtonElement && (e.key === " " || e.key === "Enter")) return;
+    if (t instanceof HTMLInputElement && t.type === "range" && e.key.startsWith("Arrow")) return;
+    if (e.key === " ") {
+      e.preventDefault();
+      togglePlay();
+    } else if (e.key === "ArrowRight") {
+      e.preventDefault();
+      player.seek(player.getCurrentTime() + 10);
+    } else if (e.key === "ArrowLeft") {
+      e.preventDefault();
+      player.seek(player.getCurrentTime() - 10);
+    } else if (e.key === "ArrowUp") {
+      e.preventDefault();
+      setVolumeUI(volumeState + 0.1);
+    } else if (e.key === "ArrowDown") {
+      e.preventDefault();
+      setVolumeUI(volumeState - 0.1);
+    } else if (e.key === "]") {
+      rateStep(true);
+    } else if (e.key === "[") {
+      rateStep(false);
+    } else if (e.key === "r" || e.key === "R") {
+      setRateUI(1);
+    } else if (e.key === "m" || e.key === "M") {
+      setVolumeUI(volumeState > 0 ? 0 : savedVolume);
+    }
+  });
 
   const telemetryLine = el("p", { class: "hint telemetry-line mono" }, "telemetry: —");
   const engineLine = el(
@@ -591,9 +785,17 @@ export function mountPlayer(page: HTMLElement): PlayerHandle {
   player.onEnded = () => {
     playBtn.textContent = "▶ Play";
     if (loopChk.checked) {
-      player.seek(0);
-      void player.play();
+      // Repeat current track. With a negative rate "ended" also fires at
+      // the stream start; seek(0) then restarts reverse from sample 0,
+      // which ends again immediately — guard by only looping forward.
+      if (rateState > 0) {
+        player.seek(0);
+        void player.play();
+      }
+      return;
     }
+    const n = nextIndexValue();
+    if (n >= 0) void playIndex(n);
   };
   player.onError = (err: unknown) => {
     const msg = err instanceof Error ? err.message : String(err);
@@ -608,6 +810,16 @@ export function mountPlayer(page: HTMLElement): PlayerHandle {
       void sharedCtx.resume();
     }
     currentPath = path;
+    {
+      const idx = playlist.indexOf(path);
+      if (idx >= 0) currentIndex = idx;
+      else {
+        playlist.push(path);
+        currentIndex = playlist.length - 1;
+      }
+      storePlaylist();
+      renderPlaylist();
+    }
     inputRow.setPath(path);
     infoLine.textContent = `Loading ${baseName(path)}… (DPCMPlayer: tags + deep inspect + worklet decode)`;
     setStatus(`Loading ${baseName(path)} in DPCMPlayer…`, "busy");
@@ -631,11 +843,134 @@ export function mountPlayer(page: HTMLElement): PlayerHandle {
     }
   }
 
+  // ---- playlist ----
+  const plList = el("div", { class: "playlist-list" });
+  const addPlBtn = el("button", { class: "btn small", type: "button" }, "Add …");
+  addPlBtn.addEventListener("click", async () => {
+    const p = await pickOpen({
+      title: "Add .dpcm files to the playlist",
+      filters: [{ name: "DPCM audio", extensions: ["dpcm"] }],
+      multiple: true,
+    });
+    if (Array.isArray(p) && p.length) await addPaths(p);
+    else if (typeof p === "string") await addPaths([p]);
+  });
+  const clearPlBtn = el("button", { class: "btn small", type: "button" }, "Clear");
+  clearPlBtn.addEventListener("click", () => {
+    playlist = [];
+    currentIndex = -1;
+    storePlaylist();
+    renderPlaylist();
+  });
+  const shuffleWrap = el("label", { class: "check-field" });
+  const shuffleChk = document.createElement("input");
+  shuffleChk.type = "checkbox";
+  shuffleChk.checked = shuffle;
+  shuffleChk.addEventListener("change", () => {
+    shuffle = shuffleChk.checked;
+    storePlaylist();
+  });
+  shuffleWrap.append(shuffleChk, el("span", {}, "Shuffle"));
+  const repeatWrap = el("label", { class: "check-field" });
+  const repeatChk = document.createElement("input");
+  repeatChk.type = "checkbox";
+  repeatChk.checked = repeatAll;
+  repeatChk.addEventListener("change", () => {
+    repeatAll = repeatChk.checked;
+    storePlaylist();
+  });
+  repeatWrap.append(repeatChk, el("span", {}, "Repeat playlist"));
+
+  const plActions = el("div", { class: "btn-row playlist-actions" });
+  plActions.append(addPlBtn, clearPlBtn, shuffleWrap, repeatWrap);
+  const playlistBox = el("div", { class: "playlist-box" });
+  playlistBox.append(el("h4", {}, "Playlist"), plActions, plList);
+
+  function renderPlaylist(): void {
+    plList.innerHTML = "";
+    if (!playlist.length) {
+      plList.appendChild(
+        el("p", { class: "hint" }, "Empty — use Add… or drop several .dpcm files at once."),
+      );
+      return;
+    }
+    playlist.forEach((p, i) => {
+      const row = el("div", { class: "playlist-row" + (i === currentIndex ? " active" : "") });
+      const main = el(
+        "button",
+        { class: "playlist-main", type: "button", title: p },
+        `${i + 1}. ${baseName(p)}`,
+      );
+      main.addEventListener("click", () => void playIndex(i));
+      const rm = el("button", { class: "btn small playlist-remove", type: "button", title: "Remove from playlist" }, "✕");
+      rm.addEventListener("click", () => {
+        playlist.splice(i, 1);
+        if (i < currentIndex) currentIndex--;
+        else if (i === currentIndex) currentIndex = -1;
+        storePlaylist();
+        renderPlaylist();
+      });
+      row.append(main, rm);
+      plList.appendChild(row);
+    });
+  }
+
+  function nextIndexValue(): number {
+    if (!playlist.length) return -1;
+    if (shuffle && playlist.length > 1) {
+      let n = currentIndex;
+      while (n === currentIndex) n = Math.floor(Math.random() * playlist.length);
+      return n;
+    }
+    const n = currentIndex + 1;
+    if (n < playlist.length) return n;
+    return repeatAll ? 0 : -1;
+  }
+
+  function prevIndexValue(): number {
+    if (!playlist.length) return -1;
+    if (shuffle && playlist.length > 1) {
+      let n = currentIndex;
+      while (n === currentIndex) n = Math.floor(Math.random() * playlist.length);
+      return n;
+    }
+    if (currentIndex > 0) return currentIndex - 1;
+    return repeatAll ? playlist.length - 1 : -1;
+  }
+
+  async function playIndex(i: number): Promise<void> {
+    if (i < 0 || i >= playlist.length) return;
+    currentIndex = i;
+    storePlaylist();
+    renderPlaylist();
+    await load(playlist[i], true);
+  }
+
+  async function addPaths(paths: string[], autoPlay = false): Promise<void> {
+    let added = 0;
+    for (const p of paths) {
+      if (typeof p !== "string" || !p) continue;
+      if (!playlist.includes(p)) {
+        playlist.push(p);
+        added++;
+      }
+    }
+    if (!added) return;
+    storePlaylist();
+    renderPlaylist();
+    if (currentIndex < 0 && playlist.length) {
+      currentIndex = Math.max(0, playlist.length - added);
+      storePlaylist();
+      renderPlaylist();
+      await load(playlist[currentIndex], autoPlay);
+    }
+  }
+
   const transport = el("div", { class: "transport-row" });
-  transport.append(playBtn, stopBtn, seekSlider, timeLabel, volWrap, loopWrap, noiseWrap);
+  transport.append(prevBtn, playBtn, nextBtn, stopBtn, seekSlider, timeLabel, volWrap, rateWrap, loopWrap, noiseWrap);
 
   const mainCol = el("div", { class: "player-main" });
-  mainCol.append(waveWrap, transport, telemetryLine, engineLine, exportJob.box);
+  mainCol.append(waveWrap, transport, playlistBox, telemetryLine, engineLine, exportJob.box);
   const sideCol = el("div", { class: "player-side" });
   const sideActions = el("div", { class: "btn-row" });
   sideActions.append(exportLrcBtn, exportWavBtn);
@@ -646,6 +981,9 @@ export function mountPlayer(page: HTMLElement): PlayerHandle {
   page.append(el("h2", {}, "Player (DPCMPlayer)"), inputRow.wrap, infoLine, layout, inspectBox, exportJob.box);
   renderInspect(null);
   drawWave(0);
+  setVolumeUI(volumeState);
+  setRateUI(rateState);
+  renderPlaylist();
 
-  return { load };
+  return { load, addPaths };
 }
